@@ -46,6 +46,7 @@ test {
     _ = @import("app/frame_schedule.zig");
     _ = @import("app/grid_layout.zig");
     _ = @import("app/input_keys.zig");
+    _ = @import("app/key_spec.zig");
     _ = @import("app/layout.zig");
     _ = @import("app/runtime.zig");
     _ = @import("app/terminal_actions.zig");

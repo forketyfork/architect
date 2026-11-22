@@ -1,12 +1,14 @@
 //! Main-thread handlers for the control operations that read or write
-//! terminal sessions on behalf of external orchestrators (`list_sessions`,
-//! `send_input`), plus the glue that feeds session liveness and agent-hook
-//! signals into the agent-state board read by the control listener.
+//! terminal sessions on behalf of external clients (`list_sessions`,
+//! `send_input`, `send_keys`, `read_session`, `clear_session`), plus the glue
+//! that feeds session liveness and agent-hook signals into the agent-state
+//! board read by the control listener.
 
 const std = @import("std");
 const app_state = @import("app_state.zig");
 const control = @import("control.zig");
 const agent_state = @import("agent_state.zig");
+const input_keys = @import("input_keys.zig");
 const session_state = @import("../session/state.zig");
 const terminal_actions = @import("terminal_actions.zig");
 
@@ -49,6 +51,7 @@ pub fn listSessions(
     io: std.Io,
     instance_id: []const u8,
     sessions: []const *SessionState,
+    focused_slot: usize,
     board: *agent_state.Board,
     completion: *control.Completion,
 ) void {
@@ -69,6 +72,10 @@ pub fn listSessions(
             .foreground_agent = if (agent) |kind| kind.name() else null,
             .agent_state = record.state,
             .state_seq = record.seq,
+            .focused = session.slot_index == focused_slot,
+            .has_foreground_process = session.hasForegroundProcess(),
+            .cols = if (session.terminal) |*terminal| terminal.cols else 0,
+            .rows = if (session.terminal) |*terminal| terminal.rows else 0,
         }) catch |err| {
             log.warn("failed to collect session info: {}", .{err});
             completion.fail(io, .internal_error, "out of memory while listing sessions");
@@ -89,20 +96,7 @@ pub fn sendInput(
     request: control.SendInputRequest,
     completion: *control.Completion,
 ) ?usize {
-    const session = findSpawnedSession(sessions, request.session_id) orelse {
-        if (board.get(io, request.session_id)) |record| {
-            if (record.state == .exited) {
-                completion.fail(io, .session_exited, "the session has exited");
-                return null;
-            }
-        }
-        completion.fail(io, .session_not_found, "no Architect session has this id");
-        return null;
-    };
-    if (session.dead) {
-        completion.fail(io, .session_exited, "the session has exited");
-        return null;
-    }
+    const session = resolveLiveSession(io, sessions, board, request.session_id, completion) orelse return null;
 
     const record = trackedRecord(allocator, io, board, session.id) orelse {
         completion.fail(io, .internal_error, "failed to track the session's agent state");
@@ -148,16 +142,229 @@ pub fn sendInput(
     return session.slot_index;
 }
 
-fn findSpawnedSession(sessions: []const *SessionState, session_id: usize) ?*SessionState {
+/// Types key chords into the session, one tap each, and completes the
+/// request. Returns the slot index of the session that received them.
+pub fn sendKeys(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    sessions: []const *SessionState,
+    board: *agent_state.Board,
+    request: control.SendKeysRequest,
+    completion: *control.Completion,
+) ?usize {
+    const session = resolveLiveSession(io, sessions, board, request.session_id, completion) orelse return null;
+
+    // Encode every chord before writing any, so a chord the terminal cannot
+    // represent does not leave the program with half of the sequence.
+    var payload: std.ArrayList(u8) = .empty;
+    defer payload.deinit(allocator);
+    for (request.keys) |chord| {
+        var buf: [input_keys.max_chord_bytes]u8 = undefined;
+        const bytes = input_keys.encodeChord(session, chord, &buf) catch |err| {
+            switch (err) {
+                error.UnsupportedKey => completion.fail(
+                    io,
+                    .unsupported_key,
+                    "a key chord cannot be represented in the terminal's current key encoding; nothing was sent",
+                ),
+                error.NotReady => completion.fail(io, .input_not_ready, "the terminal is not ready for input"),
+            }
+            return null;
+        };
+        payload.appendSlice(allocator, bytes) catch |err| {
+            log.warn("failed to encode keys for session {d}: {}", .{ session.id, err });
+            completion.fail(io, .internal_error, "out of memory while encoding the keys");
+            return null;
+        };
+    }
+
+    session.sendInput(payload.items) catch |err| {
+        log.warn("failed to send keys to session {d}: {}", .{ session.id, err });
+        completion.fail(io, .input_failed, "failed to write to the terminal");
+        return null;
+    };
+
+    completion.succeed(allocator, io, control.SendKeysResult, .{
+        .instance_id = request.instance_id.slice(),
+        .session_id = session.id,
+        .keys_sent = request.keys.len,
+    });
+    return session.slot_index;
+}
+
+/// Returns the session's terminal text. Works for a session whose process
+/// exited, as long as its tile is still there.
+pub fn readSession(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    sessions: []const *SessionState,
+    board: *agent_state.Board,
+    request: control.ReadRequest,
+    completion: *control.Completion,
+) void {
+    const session = resolveSession(io, sessions, board, request.session_id, completion) orelse return;
+    const terminal = if (session.terminal) |*terminal| terminal else {
+        completion.fail(io, .internal_error, "the session has no terminal");
+        return;
+    };
+    const record = trackedRecord(allocator, io, board, session.id) orelse {
+        completion.fail(io, .internal_error, "failed to track the session's agent state");
+        return;
+    };
+
+    const screen = terminal.screens.active;
+    // The active screen is returned row by row, as displayed; history joins
+    // soft-wrapped rows back into the lines the program printed.
+    const dumped = (switch (request.scope) {
+        .screen => screen.dumpStringAlloc(allocator, .{ .active = .{} }),
+        .history => screen.dumpStringAllocUnwrapped(allocator, .{ .screen = .{} }),
+    }) catch |err| {
+        log.warn("failed to read session {d}: {}", .{ session.id, err });
+        completion.fail(io, .internal_error, "failed to read the terminal contents");
+        return;
+    };
+    defer allocator.free(dumped);
+
+    const tail = textTail(dumped, request.max_lines, control.max_read_text_bytes);
+    // Terminal cells can hold bytes that are not valid UTF-8, which would make
+    // the reply invalid JSON.
+    const text = std.fmt.allocPrint(allocator, "{f}", .{std.unicode.fmtUtf8(tail.text)}) catch |err| {
+        log.warn("failed to copy the contents of session {d}: {}", .{ session.id, err });
+        completion.fail(io, .internal_error, "out of memory while reading the terminal contents");
+        return;
+    };
+    defer allocator.free(text);
+
+    completion.succeed(allocator, io, control.ReadResult, .{
+        .instance_id = request.instance_id.slice(),
+        .session_id = session.id,
+        .scope = request.scope,
+        .text = text,
+        .truncated = tail.truncated,
+        .cols = terminal.cols,
+        .rows = terminal.rows,
+        .cursor = .{ .row = screen.cursor.y, .col = screen.cursor.x },
+        .alternate_screen = terminal.screens.active_key == .alternate,
+        .has_foreground_process = session.hasForegroundProcess(),
+        .agent_state = record.state,
+        .state_seq = record.seq,
+    });
+}
+
+pub const TextTail = struct {
+    text: []const u8,
+    truncated: bool,
+};
+
+/// The end of `text` that fits `max_lines` and `max_bytes`, without the blank
+/// rows below the last printed line. A cut never lands inside a line unless
+/// that line alone exceeds `max_bytes`, and never inside a UTF-8 sequence.
+pub fn textTail(text: []const u8, max_lines: ?u32, max_bytes: usize) TextTail {
+    const trimmed = std.mem.trimEnd(u8, text, " \t\r\n");
+    var start: usize = 0;
+
+    if (max_lines) |limit| {
+        var newlines_seen: u32 = 0;
+        var idx = trimmed.len;
+        while (idx > 0) {
+            idx -= 1;
+            if (trimmed[idx] != '\n') continue;
+            newlines_seen += 1;
+            if (newlines_seen == limit) {
+                start = idx + 1;
+                break;
+            }
+        }
+    }
+
+    if (trimmed.len - start > max_bytes) {
+        start = trimmed.len - max_bytes;
+        if (trimmed[start - 1] != '\n') {
+            if (std.mem.indexOfScalarPos(u8, trimmed, start, '\n')) |newline| {
+                start = newline + 1;
+            } else {
+                while (start < trimmed.len and (trimmed[start] & 0xC0) == 0x80) start += 1;
+            }
+        }
+    }
+
+    return .{ .text = trimmed[start..], .truncated = start > 0 };
+}
+
+/// Clears the session's screen and scrollback like the clear shortcut.
+/// Returns the slot index of the cleared session.
+pub fn clearSession(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    sessions: []const *SessionState,
+    board: *agent_state.Board,
+    request: control.SessionRequest,
+    completion: *control.Completion,
+) ?usize {
+    const session = resolveLiveSession(io, sessions, board, request.session_id, completion) orelse return null;
+    // A full-screen program repaints its own screen and has no scrollback;
+    // the clear shortcut leaves it alone too.
+    if (session.terminal) |*terminal| {
+        if (terminal.screens.active_key == .alternate) {
+            completion.fail(io, .session_busy, "a full-screen program owns the terminal; there is nothing to clear");
+            return null;
+        }
+    }
+    terminal_actions.clearTerminal(session);
+    completion.succeed(allocator, io, control.ClearResult, .{
+        .instance_id = request.instance_id.slice(),
+        .session_id = session.id,
+    });
+    return session.slot_index;
+}
+
+pub fn findSpawnedSession(sessions: []const *SessionState, session_id: usize) ?*SessionState {
     for (sessions) |session| {
         if (session.spawned and session.id == session_id) return session;
     }
     return null;
 }
 
+/// Finds the session a request names, failing the request when there is no
+/// such tile. A session whose process exited still resolves.
+pub fn resolveSession(
+    io: std.Io,
+    sessions: []const *SessionState,
+    board: *agent_state.Board,
+    session_id: usize,
+    completion: *control.Completion,
+) ?*SessionState {
+    if (findSpawnedSession(sessions, session_id)) |session| return session;
+    if (board.get(io, session_id)) |record| {
+        if (record.state == .exited) {
+            completion.fail(io, .session_exited, "the session has exited");
+            return null;
+        }
+    }
+    completion.fail(io, .session_not_found, "no Architect session has this id");
+    return null;
+}
+
+/// Like `resolveSession`, and also fails the request when the session's
+/// process exited.
+pub fn resolveLiveSession(
+    io: std.Io,
+    sessions: []const *SessionState,
+    board: *agent_state.Board,
+    session_id: usize,
+    completion: *control.Completion,
+) ?*SessionState {
+    const session = resolveSession(io, sessions, board, session_id, completion) orelse return null;
+    if (session.dead) {
+        completion.fail(io, .session_exited, "the session has exited");
+        return null;
+    }
+    return session;
+}
+
 /// Sessions spawned earlier in the current frame are not reconciled yet;
 /// track them on demand so their first request sees a record.
-fn trackedRecord(allocator: std.mem.Allocator, io: std.Io, board: *agent_state.Board, session_id: usize) ?agent_state.Record {
+pub fn trackedRecord(allocator: std.mem.Allocator, io: std.Io, board: *agent_state.Board, session_id: usize) ?agent_state.Record {
     if (board.get(io, session_id)) |record| return record;
     board.track(allocator, io, session_id) catch |err| {
         log.warn("failed to track session {d}: {}", .{ session_id, err });
@@ -456,4 +663,276 @@ test "hookSignal maps notification states to agent hook signals" {
     try std.testing.expectEqual(agent_state.HookSignal.awaiting_approval, hookSignal(.awaiting_approval).?);
     try std.testing.expectEqual(agent_state.HookSignal.done, hookSignal(.done).?);
     try std.testing.expectEqual(agent_state.HookSignal.ready, hookSignal(.idle).?);
+}
+
+/// Feeds program output into the test session's terminal.
+fn writeTerminal(session: *SessionState, bytes: []const u8) void {
+    if (session.terminal) |*terminal| {
+        var stream = terminal.vtStream();
+        defer stream.deinit();
+        stream.nextSlice(bytes);
+    }
+}
+
+/// The `result` object of a parsed success reply.
+fn resultObject(parsed: std.json.Parsed(std.json.Value)) !std.json.ObjectMap {
+    const result = parsed.value.object.get("result") orelse return error.TestUnexpectedResult;
+    return result.object;
+}
+
+fn resultField(parsed: std.json.Parsed(std.json.Value), name: []const u8) !std.json.Value {
+    return (try resultObject(parsed)).get(name) orelse error.TestUnexpectedResult;
+}
+
+fn expectSuccess(completion: *control.Completion) !std.json.Parsed(std.json.Value) {
+    const reply = completion.wait(std.testing.io);
+    switch (reply) {
+        .failure => |failure| {
+            std.debug.print("unexpected failure: {s}: {s}\n", .{ @tagName(failure.code), failure.message });
+            return error.TestUnexpectedResult;
+        },
+        .success => |payload| {
+            defer std.testing.allocator.free(payload);
+            return std.json.parseFromSlice(std.json.Value, std.testing.allocator, payload, .{});
+        },
+    }
+}
+
+test "textTail trims blank rows and keeps whole trailing lines" {
+    const whole = textTail("one\ntwo\nthree\n\n  \n", null, 100);
+    try std.testing.expectEqualStrings("one\ntwo\nthree", whole.text);
+    try std.testing.expect(!whole.truncated);
+
+    const last_two = textTail("one\ntwo\nthree\n", 2, 100);
+    try std.testing.expectEqualStrings("two\nthree", last_two.text);
+    try std.testing.expect(last_two.truncated);
+
+    const enough_lines = textTail("one\ntwo", 2, 100);
+    try std.testing.expectEqualStrings("one\ntwo", enough_lines.text);
+    try std.testing.expect(!enough_lines.truncated);
+
+    // The byte limit drops the line it cuts into...
+    const by_bytes = textTail("first line\nsecond\nthird", 14, 14);
+    try std.testing.expectEqualStrings("second\nthird", by_bytes.text);
+    try std.testing.expect(by_bytes.truncated);
+
+    // ...but keeps a line that starts exactly at the cut.
+    const at_boundary = textTail("first line\nsecond\nthird", null, 12);
+    try std.testing.expectEqualStrings("second\nthird", at_boundary.text);
+    try std.testing.expect(at_boundary.truncated);
+
+    // A single line longer than the limit is cut at a character boundary.
+    const long_line = textTail("abc\xc3\xa9\xc3\xa9", null, 3);
+    try std.testing.expectEqualStrings("\xc3\xa9", long_line.text);
+    try std.testing.expect(long_line.truncated);
+
+    const empty = textTail("\n\n", null, 10);
+    try std.testing.expectEqualStrings("", empty.text);
+    try std.testing.expect(!empty.truncated);
+}
+
+test "readSession returns the screen as displayed and the history with wrapped lines joined" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var test_session: TestSession = undefined;
+    try test_session.init(11, true);
+    defer test_session.deinit();
+    const sessions = [_]*SessionState{&test_session.session};
+
+    var board = agent_state.Board{};
+    defer board.deinit(allocator);
+    try board.track(allocator, io, 11);
+
+    // The terminal is 20x4: six lines scroll two of them into the scrollback,
+    // and the 26-character line wraps onto a second row.
+    writeTerminal(&test_session.session, "l1\r\nl2\r\nl3\r\nabcdefghijklmnopqrstuvwxyz\r\nl5 \"q\"");
+
+    var screen_read = control.Completion{};
+    readSession(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 11 }, &screen_read);
+    var screen = try expectSuccess(&screen_read);
+    defer screen.deinit();
+    const screen_result = try resultObject(screen);
+    try std.testing.expectEqualStrings("l3\nabcdefghijklmnopqrst\nuvwxyz\nl5 \"q\"", screen_result.get("text").?.string);
+    try std.testing.expectEqualStrings("screen", screen_result.get("scope").?.string);
+    try std.testing.expect(!screen_result.get("truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 20), screen_result.get("cols").?.integer);
+    try std.testing.expectEqual(@as(i64, 4), screen_result.get("rows").?.integer);
+    try std.testing.expectEqual(@as(i64, 3), screen_result.get("cursor").?.object.get("row").?.integer);
+    try std.testing.expectEqual(@as(i64, 6), screen_result.get("cursor").?.object.get("col").?.integer);
+    try std.testing.expect(!screen_result.get("alternate_screen").?.bool);
+    try std.testing.expect(!screen_result.get("has_foreground_process").?.bool);
+    try std.testing.expectEqualStrings("unknown", screen_result.get("agent_state").?.string);
+
+    var history_read = control.Completion{};
+    readSession(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 11, .scope = .history }, &history_read);
+    var history = try expectSuccess(&history_read);
+    defer history.deinit();
+    try std.testing.expectEqualStrings(
+        "l1\nl2\nl3\nabcdefghijklmnopqrstuvwxyz\nl5 \"q\"",
+        (try resultField(history, "text")).string,
+    );
+
+    var tail_read = control.Completion{};
+    readSession(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 11, .scope = .history, .max_lines = 2 }, &tail_read);
+    var tail = try expectSuccess(&tail_read);
+    defer tail.deinit();
+    const tail_result = try resultObject(tail);
+    try std.testing.expectEqualStrings("abcdefghijklmnopqrstuvwxyz\nl5 \"q\"", tail_result.get("text").?.string);
+    try std.testing.expect(tail_result.get("truncated").?.bool);
+}
+
+test "readSession reads a session whose process exited and reports the alternate screen" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var test_session: TestSession = undefined;
+    try test_session.init(12, true);
+    defer test_session.deinit();
+    const sessions = [_]*SessionState{&test_session.session};
+
+    var board = agent_state.Board{};
+    defer board.deinit(allocator);
+    try board.track(allocator, io, 12);
+
+    writeTerminal(&test_session.session, "shell output\x1b[?1049hTUI");
+    test_session.session.dead = true;
+
+    var read = control.Completion{};
+    readSession(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 12 }, &read);
+    var parsed = try expectSuccess(&read);
+    defer parsed.deinit();
+    const result = try resultObject(parsed);
+    try std.testing.expectEqualStrings("TUI", std.mem.trim(u8, result.get("text").?.string, " \n"));
+    try std.testing.expect(result.get("alternate_screen").?.bool);
+
+    var missing = control.Completion{};
+    readSession(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 99 }, &missing);
+    try expectFailure(&missing, .session_not_found);
+}
+
+test "sendKeys writes every chord in order" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var test_session: TestSession = undefined;
+    try test_session.init(13, true);
+    defer test_session.deinit();
+    const sessions = [_]*SessionState{&test_session.session};
+
+    var board = agent_state.Board{};
+    defer board.deinit(allocator);
+    try board.track(allocator, io, 13);
+    _ = board.applyHook(io, 13, .done);
+    const idle = board.get(io, 13) orelse return error.TestUnexpectedResult;
+
+    const keys = [_]control.key_spec.Chord{
+        try control.key_spec.parse("down"),
+        try control.key_spec.parse("y"),
+        try control.key_spec.parse("enter"),
+        try control.key_spec.parse("ctrl+c"),
+    };
+    var completion = control.Completion{};
+    const slot = sendKeys(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 13, .keys = &keys }, &completion);
+    try std.testing.expectEqual(@as(?usize, 0), slot);
+
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("\x1b[By\r\x03", try test_session.readWritten(&buf));
+
+    var parsed = try expectSuccess(&completion);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(i64, 4), (try resultField(parsed, "keys_sent")).integer);
+    // Key presses answer prompts; they do not start a turn.
+    try std.testing.expectEqual(idle, board.get(io, 13) orelse return error.TestUnexpectedResult);
+}
+
+test "sendKeys sends nothing when one chord cannot be encoded or the session exited" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var test_session: TestSession = undefined;
+    try test_session.init(14, true);
+    defer test_session.deinit();
+    const sessions = [_]*SessionState{&test_session.session};
+
+    var board = agent_state.Board{};
+    defer board.deinit(allocator);
+    try board.track(allocator, io, 14);
+
+    const keys = [_]control.key_spec.Chord{
+        try control.key_spec.parse("enter"),
+        try control.key_spec.parse("cmd+c"),
+    };
+    var unsupported = control.Completion{};
+    try std.testing.expectEqual(@as(?usize, null), sendKeys(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 14, .keys = &keys }, &unsupported));
+    try expectFailure(&unsupported, .unsupported_key);
+    try test_session.expectNothingWritten();
+
+    test_session.session.dead = true;
+    var dead = control.Completion{};
+    try std.testing.expectEqual(@as(?usize, null), sendKeys(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 14, .keys = keys[0..1] }, &dead));
+    try expectFailure(&dead, .session_exited);
+    try test_session.expectNothingWritten();
+}
+
+test "clearSession erases the screen and scrollback and asks the shell to redraw" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var test_session: TestSession = undefined;
+    try test_session.init(15, true);
+    defer test_session.deinit();
+    test_session.session.render_epoch = 1;
+    const sessions = [_]*SessionState{&test_session.session};
+
+    var board = agent_state.Board{};
+    defer board.deinit(allocator);
+    try board.track(allocator, io, 15);
+
+    writeTerminal(&test_session.session, "l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6");
+
+    var completion = control.Completion{};
+    try std.testing.expectEqual(@as(?usize, 0), clearSession(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 15 }, &completion));
+    var parsed = try expectSuccess(&completion);
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("cleared", (try resultField(parsed, "status")).string);
+
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("\x0c", try test_session.readWritten(&buf));
+
+    var read = control.Completion{};
+    readSession(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 15, .scope = .history }, &read);
+    var history = try expectSuccess(&read);
+    defer history.deinit();
+    try std.testing.expectEqualStrings("", (try resultField(history, "text")).string);
+
+    // A full-screen program is left alone, and the caller is told so.
+    writeTerminal(&test_session.session, "\x1b[?1049hTUI");
+    var busy = control.Completion{};
+    try std.testing.expectEqual(@as(?usize, null), clearSession(allocator, io, &sessions, &board, .{ .instance_id = test_instance, .session_id = 15 }, &busy));
+    try expectFailure(&busy, .session_busy);
+    try test_session.expectNothingWritten();
+}
+
+test "listSessions reports the focused session and terminal size" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var first: TestSession = undefined;
+    try first.init(20, true);
+    defer first.deinit();
+    var second: TestSession = undefined;
+    try second.init(21, true);
+    defer second.deinit();
+    second.session.slot_index = 1;
+    const sessions = [_]*SessionState{ &first.session, &second.session };
+
+    var board = agent_state.Board{};
+    defer board.deinit(allocator);
+
+    var completion = control.Completion{};
+    listSessions(allocator, io, "1-ab", &sessions, 1, &board, &completion);
+    var parsed = try expectSuccess(&completion);
+    defer parsed.deinit();
+    const listed = (try resultField(parsed, "sessions")).array.items;
+    try std.testing.expectEqual(@as(usize, 2), listed.len);
+    try std.testing.expect(!listed[0].object.get("focused").?.bool);
+    try std.testing.expect(listed[1].object.get("focused").?.bool);
+    try std.testing.expectEqual(@as(i64, 20), listed[1].object.get("cols").?.integer);
+    try std.testing.expectEqual(@as(i64, 4), listed[1].object.get("rows").?.integer);
+    try std.testing.expect(!listed[1].object.get("has_foreground_process").?.bool);
 }

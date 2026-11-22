@@ -81,7 +81,26 @@ pub fn terminalHotkeyLabel(index: usize) ?[]const u8 {
 pub const KeyEncodingOptions = ghostty_vt.input.KeyEncodeOptions;
 pub const KeyAction = ghostty_vt.input.KeyAction;
 
+const TextKeys = enum {
+    /// SDL delivers the text of a key press in a separate SDL_TEXT_INPUT
+    /// event, so the press itself is not encoded.
+    from_text_input,
+    /// No text event follows, so the press carries its own text.
+    typed,
+};
+
 pub fn encodeKeyEvent(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, options: KeyEncodingOptions, buf: []u8) std.Io.Writer.Error!usize {
+    return encodeKey(key, mod, action, options, .from_text_input, buf);
+}
+
+/// Encodes a key event that does not come from the keyboard (a control
+/// request typing a chord), where no SDL_TEXT_INPUT event will deliver the
+/// text of a printable key.
+pub fn encodeTypedKeyEvent(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, options: KeyEncodingOptions, buf: []u8) std.Io.Writer.Error!usize {
+    return encodeKey(key, mod, action, options, .typed, buf);
+}
+
+fn encodeKey(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, options: KeyEncodingOptions, text_keys: TextKeys, buf: []u8) std.Io.Writer.Error!usize {
     var writer = std.Io.Writer.fixed(buf);
     if (action != .release) {
         if (compatibilityKeyBinding(key, mod, options)) |sequence| {
@@ -94,7 +113,8 @@ pub fn encodeKeyEvent(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, 
     const printable = key >= 0x20 and key <= 0x7e;
     const keypad_operator = key == c.SDLK_KP_PLUS or key == c.SDLK_KP_MINUS;
     const command_font_key = (key == c.SDLK_MINUS or keypad_operator) and (mod & c.SDL_KMOD_GUI) != 0;
-    if ((printable or keypad_operator) and (mod & c.SDL_KMOD_CTRL) == 0 and !command_font_key and action != .release) return 0;
+    if (text_keys == .from_text_input and (printable or keypad_operator) and
+        (mod & c.SDL_KMOD_CTRL) == 0 and !command_font_key and action != .release) return 0;
     if (!printable and mapped_key == .unidentified) return 0;
 
     const has_text = printable or keypad_operator;

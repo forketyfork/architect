@@ -247,6 +247,10 @@ pub const DiffOverlayComponent = struct {
         self.overlay.hide(now_ms);
     }
 
+    pub fn isShown(self: *const DiffOverlayComponent) bool {
+        return self.overlay.isShown();
+    }
+
     pub fn toggle(self: *DiffOverlayComponent, cwd: ?[]const u8, now_ms: i64) ShowResult {
         switch (self.overlay.animation_state) {
             .open, .opening => {

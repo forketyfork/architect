@@ -51,6 +51,14 @@ pub const FullscreenOverlay = struct {
         self.first_frame.markTransition();
     }
 
+    /// True while the overlay is open or opening; false once it started to close.
+    pub fn isShown(self: *const FullscreenOverlay) bool {
+        return switch (self.animation_state) {
+            .open, .opening => true,
+            .closing, .closed => false,
+        };
+    }
+
     /// Each finished animation requests a frame: the last animation frame was
     /// drawn at an intermediate scale, and nothing else repaints the final one.
     pub fn updateAnimation(self: *FullscreenOverlay, now_ms: i64) ?AnimationEvent {
@@ -301,4 +309,19 @@ test "finished open and close animations each demand a final frame" {
     try std.testing.expect(overlay.wantsFrame());
     overlay.first_frame.markDrawn();
     try std.testing.expect(!overlay.wantsFrame());
+}
+
+test "isShown is true from show until hide, not until the close animation ends" {
+    var overlay = FullscreenOverlay{};
+    try std.testing.expect(!overlay.isShown());
+
+    overlay.show(0);
+    try std.testing.expect(overlay.isShown());
+    _ = overlay.updateAnimation(FullscreenOverlay.animation_duration_ms);
+    try std.testing.expect(overlay.isShown());
+
+    overlay.hide(1000);
+    try std.testing.expect(!overlay.isShown());
+    _ = overlay.updateAnimation(1000 + FullscreenOverlay.animation_duration_ms);
+    try std.testing.expect(!overlay.isShown());
 }

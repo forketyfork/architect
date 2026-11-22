@@ -937,6 +937,14 @@ pub const SessionState = struct {
         const shell = self.shell orelse return null;
         if (getForegroundPgrp(shell.child_pid)) |fg| return fg;
 
+        // Linux answers for the slave through the master. Asking the slave
+        // itself fails there with ENOTTY, because it is not this process's
+        // controlling terminal.
+        if (builtin.os.tag == .linux) {
+            const fg_pgrp = tcgetpgrp(shell.pty.master);
+            return if (fg_pgrp > 0) @intCast(fg_pgrp) else null;
+        }
+
         const slave_path_z = ptsname(shell.pty.master) orelse return null;
         const fd = while (true) {
             const open_fd = std.c.open(slave_path_z, .{ .ACCMODE = .RDONLY, .NOCTTY = true }, @as(std.c.mode_t, 0));

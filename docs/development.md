@@ -112,7 +112,15 @@ valid UTF-8, and a malformed byte is undefined behavior in release builds. Use
 The MCP test binary drives a complete stdio `tools/call` request against an
 isolated runtime directory and verifies the structured error returned when
 Architect is not running. This also covers environment initialization before
-control-socket discovery.
+control-socket discovery. It also checks the tool catalog against the control
+schema: every `control.Op` has a tool, and every property a tool's input schema
+lists is a field the argument parser knows.
+
+Unit tests cannot cover the window. To check the MCP tools against a real app,
+run `scripts/mcp_smoke.py` while Architect is running (see
+[`docs/ai-integration.md`](ai-integration.md#smoke-test)); it calls every tool
+through `architect-mcp` and verifies the results, including what the terminals
+show.
 
 Keyboard regression tests cover all combinations of Shift, Ctrl, Option, and
 Command on navigation and function keys in normal/application cursor modes and

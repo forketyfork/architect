@@ -10,13 +10,13 @@ Architect is a **single-process, layered desktop application** built in Zig that
 graph TD
     subgraph Entrypoint
         MAIN["main.zig"]
-        MCP["mcp/main.zig<br/><i>architect-mcp stdio MCP helper</i>"]
+        MCP["mcp/main.zig + tools.zig<br/><i>architect-mcp stdio MCP helper and tool catalog</i>"]
     end
 
     subgraph Application Layer
         RT["app/runtime.zig<br/><i>Frame loop, lifetime, config, session spawning</i>"]
         CTRL["app/control.zig<br/><i>Local control socket, request schema, parked waits</i>"]
-        AGENT["app/agent_state.zig + agent_control.zig<br/><i>Agent-state board, session I/O for control requests</i>"]
+        AGENT["app/agent_state.zig + agent_control.zig + key_spec.zig<br/><i>Agent-state board, session I/O and key chords for control requests</i>"]
         APP_MODS["app_state, layout, ui_host,<br/>grid_nav, grid_layout, input_keys,<br/>input_text, terminal_actions, worktree"]
     end
 
@@ -433,7 +433,7 @@ z-order as ordinary tiles.
 MCP client / orchestrator
     | launches architect-mcp over stdio
     v
-src/mcp/main.zig
+src/mcp/main.zig (protocol) + src/mcp/tools.zig (tool catalog)
     | JSON-RPC initialize/tools/list/tools/call
     | validates tool arguments with the shared control schema
     v
@@ -446,11 +446,18 @@ Control socket listener thread in the running app
     |                   matches, times out, or the session exits
     | other ops: queue PendingRequest, post SDL wake event, block on its Completion
     v
-app/runtime.zig main loop
-    | spawn_session: validates cwd, chooses or expands a grid slot, ensureSpawnedWithDir()
-    | list_sessions / send_input: app/agent_control.zig (paste encoding, require_idle check)
-    | terminate_session: deferred until after the frame's UI actions, then the same
-    |                    despawn path as closing a tile
+app/runtime.zig main loop: handleControlRequest
+    | sessions   spawn_session: validates cwd, chooses or expands a grid slot, ensureSpawnedWithDir()
+    |            restart_session / change_directory / notify_session: the paths the restart
+    |            button, the recent-folder picker, and the notification socket take
+    |            terminate_session: deferred until after the frame's UI actions, then the same
+    |            despawn path as closing a tile
+    | terminal   app/agent_control.zig: list_sessions, send_input (paste encoding, require_idle
+    |            check), send_keys (app/key_spec.zig chords -> app/input_keys.zig encodeChord),
+    |            read_session (ghostty-vt screen dump), clear_session
+    | window     get_state, focus_session, set_view_mode, set_font_size, show_overlay,
+    |            hide_overlay, show_toast, quit_app: read or change AnimationState, GridLayout,
+    |            the shared font, and the UI components through ControlHost
     v
 Control reply {"ok": true, "result": {...}} or {"ok": false, "code", "message"}
     v
@@ -458,6 +465,11 @@ architect-mcp MCP tool result
 ```
 
 Agent hooks feed the same board: the main loop applies each status notification (`start`, `awaiting_approval`, `done`) to `agent_state.Board`, records deliveries from `send_input`, and reconciles session liveness every frame. Every accepted change takes the next app-wide sequence number and signals the control listener. The design and its rejected alternatives are in [`docs/superpowers/specs/2026-11-04-mcp-agent-control-design.md`](superpowers/specs/2026-11-04-mcp-agent-control-design.md).
+
+Every operation except `wait_for_session` is answered inside the frame that drains it, and the frame it runs in always renders (`had_control_requests` is a render demand). Two consequences shape the window operations, described in [`docs/superpowers/specs/2026-11-22-mcp-full-control-design.md`](superpowers/specs/2026-11-22-mcp-full-control-design.md):
+
+- A view change cannot wait for a running animation, so `focus_session`, `set_view_mode`, and the reader overlay first end it at its target mode (`settleViewTransition`), then start their own change through the same `AnimationState` transitions the keyboard shortcuts use. The loop's existing animation bookkeeping carries the new animation to its end.
+- Control requests are not UI components, so they do not go through `UiAction`; they call the same component methods (`show`, `hide`, `showToast`) and runtime helpers that the `UiAction` handlers call, from the same point in the frame. Requests that keyboard handling would confirm with a dialog (`quit_app` while programs run) fail with an explicit code instead, unless the caller passes `force`.
 
 ### Logging Path
 
@@ -484,7 +496,7 @@ Rotate: rename active file to architect-<UTC timestamp>.log and continue in new 
 | SDL event queue | Keyboard, mouse, window events | Primary user interaction |
 | PTY read | Shell process stdout/stderr | Terminal content updates |
 | Unix domain socket | External AI tools | Status notifications (JSON) |
-| Unix domain socket | `architect-mcp` | Local control requests: spawn, list, send input, wait, terminate |
+| Unix domain socket | `architect-mcp` | Local control requests: session lifecycle, terminal input and reading, agent-state waits, focus and view mode, font size, overlays, toasts, quit |
 | Config files | `~/.config/architect/` | Startup configuration and persistence |
 
 ### Storage
@@ -515,12 +527,14 @@ Rotate: rename active file to architect-<UTC timestamp>.log and continue in new 
 | Module | Responsibility | Public API (key functions/types) | Dependencies |
 |--------|---------------|----------------------------------|--------------|
 | `main.zig` | Thin entrypoint + global logging hook registration | `main(init: std.process.Init)`, `std_options.logFn` | `app/runtime`, `logging` |
-| `mcp/main.zig` | Separate `architect-mcp` stdio MCP server. Handles JSON-RPC lifecycle methods and exposes one tool per control operation (`spawn_session`, `list_sessions`, `send_input`, `wait_for_session`, `terminate_session`). | `main(init: std.process.Init)`, `run()` | `app/control` module import, std |
+| `mcp/main.zig` | Separate `architect-mcp` stdio MCP server. Handles JSON-RPC lifecycle methods (protocol version negotiation, usage instructions), lists the tool catalog with titles and behavior hints, and forwards `tools/call` to the app. | `main(init: std.process.Init)`, `run()` | `mcp/tools`, `app/control` module import, std |
+| `mcp/tools.zig` | MCP tool catalog: one entry per `control.Op`, in `Op` order, with title, description, input/output JSON schemas, and read-only/destructive/idempotent hints. | `Tool`, `all` | `app/control` module import |
 | `app/runtime.zig` | Application lifetime, frame loop, session spawning, config persistence, logging lifecycle/view-transition markers | `run(allocator, io, ...)`, frame loop internals | `platform/sdl`, `session/state`, `render/renderer`, `ui/root`, `config`, `logging`, all `app/*` modules |
 | `app/frame_schedule.zig` | Pure change-driven frame scheduling policy: render demand classification, output cadence, timer deadlines, occlusion handling, and SDL wait timeout conversion | `Demand`, `Input`, `Schedule`, `schedule()`, `waitTimeoutMs()` | std |
-| `app/control.zig` | Local control channel shared by the app and `architect-mcp`: request schema and validation, discovery file, Unix socket listener with parked waits, request queue, and reply serialization | `Op`, `Request`, `parseArguments()`, `RequestQueue`, `Completion`, `startControlThread()`, `sendRequest()` | `app/agent_state`, std (socket, thread, JSON) |
+| `app/control.zig` | Local control channel shared by the app and `architect-mcp`: request schema and validation for every operation, result types, discovery file, Unix socket listener with parked waits, request queue, and reply serialization | `Op`, `Request`, `parseArguments()`, `RequestQueue`, `Completion`, `startControlThread()`, `sendRequest()` | `app/agent_state`, `app/key_spec`, std (socket, thread, JSON) |
 | `app/agent_state.zig` | Per-session agent state for orchestrators: hook-driven state machine, app-wide sequence numbers, mutex-guarded board read by the control listener, wait evaluation | `AgentState`, `Board`, `stateAfterHook()`, `evaluateWait()` | std |
-| `app/agent_control.zig` | Main-thread handlers for `list_sessions` and `send_input`, hook-signal mapping, per-frame board reconciliation | `listSessions()`, `sendInput()`, `hookSignal()`, `reconcileBoard()` | `app/control`, `app/agent_state`, `app/terminal_actions`, `session/state` |
+| `app/key_spec.zig` | Key chords for `send_keys` (`enter`, `ctrl+c`, `shift+tab`): parsing only, free of SDL so the MCP helper can validate them | `Chord`, `Key`, `Named`, `parse()` | std |
+| `app/agent_control.zig` | Main-thread handlers for the control operations that read or write a session's terminal (`list_sessions`, `send_input`, `send_keys`, `read_session`, `clear_session`), session lookup shared by the other handlers, hook-signal mapping, per-frame board reconciliation | `listSessions()`, `sendInput()`, `sendKeys()`, `readSession()`, `clearSession()`, `resolveSession()`, `textTail()`, `hookSignal()`, `reconcileBoard()` | `app/control`, `app/agent_state`, `app/input_keys`, `app/terminal_actions`, `session/state` |
 | `app/terminal_history.zig` | Extract focused terminal scrollback + viewport text, strip ANSI escape sequences, convert OSC 133 prompt markers into reader-friendly prompt marker lines, and extract agent session IDs from PTY output for resumption | `extractSessionText()`, `extractTerminalText()`, `stripAnsiAlloc()`, `extractAgentSessionId()`, `buildResumeCommand()` | `session/state`, `ghostty-vt`, std |
 | `app/*` (app_state, layout, ui_host, grid_nav, grid_layout, input_keys, input_text, terminal_actions, worktree) | Application logic decomposed by concern: state enums, grid sizing, UI snapshot building, navigation, input encoding, clipboard and submitted-paste construction, worktree commands (with configurable external directory and post-create init) | `ViewMode`, `AnimationState`, `SessionStatus`, `buildUiHost()`, `applyTerminalResize()`, `encodeKey()`, `pasteText()`, `buildSubmittedPaste()`, `clearTerminal()`, `resolveWorktreeDir()` | `geom`, `anim/easing`, `ui/types`, `ui/session_view_state`, `colors`, `input/mapper`, `session/state`, `c` |
 | `platform/sdl.zig` | SDL3 initialization, window management, HiDPI | `init()`, `createWindow()`, `createRenderer()` | `c` |

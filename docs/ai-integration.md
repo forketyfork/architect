@@ -2,7 +2,7 @@
 
 Architect exposes a Unix domain socket to let external tools (Claude Code, Codex, Gemini CLI, etc.) signal UI states.
 
-Architect also ships `architect-mcp`, a separate stdio MCP helper that lets local MCP clients and orchestrators create terminal sessions, deliver messages to the agents running in them, wait for their turns to end, and close them.
+Architect also ships `architect-mcp`, a separate stdio MCP helper that lets local MCP clients and orchestrators control the running app: create and close terminal sessions, type text and press keys in them, read what they show, wait for agent turns to end, and drive the window (focus, grid or full view, font size, overlays, toasts, quit).
 
 ## Socket Protocol
 
@@ -22,7 +22,7 @@ Examples:
 
 `architect-mcp` is launched by an MCP client as a stdio server and forwards each tool call to the running Architect app through a local Unix-domain control socket. The helper is not a daemon and does not launch the GUI app if Architect is not already running. It answers one call at a time, so a client that waits on several sessions concurrently runs one helper per waiter.
 
-The running app writes a per-instance discovery file named `architect_control_<uid>_<pid>.json` under `XDG_RUNTIME_DIR` when that is set. Otherwise it uses a stable per-user runtime directory: `~/Library/Caches/Architect/runtime` on macOS, or `~/.cache/architect/runtime` on other platforms. The app logs the full discovery file path together with the socket path. Each running app also has an `instance_id`, published in its discovery file and returned by every tool. Session ids restart at 0 in every app, so a session is identified by the pair (`instance_id`, `session_id`): `send_input`, `wait_for_session`, and `terminate_session` require both and only ever reach that instance, failing with `instance_not_found` when it is no longer running instead of trying another app. This holds across separate `architect-mcp` processes too. `spawn_session` and `list_sessions` accept an optional `instance_id`; without one they go to the newest reachable instance.
+The running app writes a per-instance discovery file named `architect_control_<uid>_<pid>.json` under `XDG_RUNTIME_DIR` when that is set. Otherwise it uses a stable per-user runtime directory: `~/Library/Caches/Architect/runtime` on macOS, or `~/.cache/architect/runtime` on other platforms. The app logs the full discovery file path together with the socket path. Each running app also has an `instance_id`, published in its discovery file and returned by every tool. Session ids restart at 0 in every app, so a session is identified by the pair (`instance_id`, `session_id`). Every tool that acts on a session or on the window requires `instance_id` and only ever reaches that instance, failing with `instance_not_found` when it is no longer running instead of trying another app. This holds across separate `architect-mcp` processes too. `spawn_session`, `list_sessions`, `get_state`, and `show_toast` accept an optional `instance_id`; without one they go to the newest reachable instance. Call `get_state` or `list_sessions` first to learn the `instance_id`.
 
 Helper paths:
 
@@ -30,7 +30,36 @@ Helper paths:
 - Release app bundle: `Architect.app/Contents/MacOS/architect-mcp`
 - Homebrew: `architect-mcp` on `PATH`, with the app-bundle path under `$(brew --prefix)/Cellar/architect/<version>/Architect.app/Contents/MacOS/architect-mcp` as a fallback
 
-`tools/list` returns the exact JSON schemas. All results are MCP structured content with a `status` field; failures are tool errors (`isError: true`) with `status: "error"`, a stable `code`, and a `message`.
+Example client configuration (Claude Code):
+
+```bash
+claude mcp add architect -- architect-mcp
+```
+
+`tools/list` returns the exact JSON schemas, a title, and behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`) for every tool; `initialize` returns usage instructions and accepts protocol versions `2024-11-05` through `2025-11-25`. All results are MCP structured content with a `status` field (the same JSON is repeated as text for clients without structured-content support); failures are tool errors (`isError: true`) with `status: "error"`, a stable `code`, and a `message`.
+
+| Tool | Purpose |
+| --- | --- |
+| [`spawn_session`](#spawn_session) | Create a terminal session |
+| [`list_sessions`](#list_sessions) | List sessions with their state |
+| [`send_input`](#send_input) | Type text (a paste), optionally pressing Enter |
+| [`send_keys`](#send_keys) | Press keys: Enter, Escape, arrows, Ctrl+C, … |
+| [`read_session`](#read_session) | Read the terminal's screen or history |
+| [`wait_for_session`](#wait_for_session) | Block until the agent state changes |
+| [`notify_session`](#notify_session) | Report an agent signal, like the hooks do |
+| [`clear_session`](#clear_session) | Clear screen and scrollback |
+| [`restart_session`](#restart_session) | Restart a session whose process exited |
+| [`change_directory`](#change_directory) | `cd` the session's shell |
+| [`terminate_session`](#terminate_session) | Close a session |
+| [`get_state`](#get_state) | Read the window state |
+| [`focus_session`](#focus_session) | Move the keyboard focus, optionally changing the view |
+| [`set_view_mode`](#set_view_mode) | Switch between grid and full view |
+| [`set_font_size`](#set_font_size) | Change the terminal font size |
+| [`show_overlay`](#show_overlay--hide_overlay) / [`hide_overlay`](#show_overlay--hide_overlay) | Open or close the diff, reader, story, and metrics overlays |
+| [`show_toast`](#show_toast) | Show a short message to the user |
+| [`quit_app`](#quit_app) | Quit Architect |
+
+What the tools do not cover: the worktree, recent-folder, and pull-request pickers are conveniences for typing shell commands, which a client sends itself with `send_input` (`git worktree add …`, `gh pr checkout …`) or `change_directory`. Interaction inside an open overlay (scrolling, search, diff comments) stays with the user.
 
 ### Agent state
 
@@ -44,7 +73,9 @@ Each session has an `agent_state` and a `state_seq`. `state_seq` comes from one 
 | `idle` | A hook reported `done` (the turn is over), or `ready` while the state was `unknown` (the agent started and waits for its first prompt) |
 | `exited` | The shell process died or the session was closed |
 
-A submitted `send_input` itself moves the state to `working` for every agent (and shows the tile as running, as a `start` hook does). The other transitions come from the hooks below (`architect hook claude|codex|gemini`); without them a session never becomes `idle`. For Claude Code the installer adds `SessionStart` → `ready`, `UserPromptSubmit` → `start`, `Stop` → `done`, and `Notification` → `awaiting_approval`; run `architect hook claude` again to add the first two to an existing setup. `ready` only matters while the state is `unknown`, because `SessionStart` also fires on `/clear` and compaction. Claude Code's `Notification` hook also fires as an idle reminder about a minute after a turn ends; Architect ignores `awaiting_approval` while the agent is `idle`, so the reminder does not make an idle agent look blocked: the agent state stays `idle`, while the tile still shows the reminder's attention highlight, as it always has. Any other hook the agent state ignores (for example `ready` arriving mid-turn after a compaction) leaves the tile unchanged too. The Codex and Gemini installers do not add `ready` or `start` yet, so a fresh Codex or Gemini session stays `unknown` until its first `done`: start it with its first message on the command line instead of delivering it with `send_input`.
+A submitted `send_input` itself moves the state to `working` for every agent (and shows the tile as running, as a `start` hook does). The other transitions come from the hooks below (`architect hook claude|codex|gemini`) or from `notify_session`; without them a session never becomes `idle`. For Claude Code the installer adds `SessionStart` → `ready`, `UserPromptSubmit` → `start`, `Stop` → `done`, and `Notification` → `awaiting_approval`; run `architect hook claude` again to add the first two to an existing setup. `ready` only matters while the state is `unknown`, because `SessionStart` also fires on `/clear` and compaction. Claude Code's `Notification` hook also fires as an idle reminder about a minute after a turn ends; Architect ignores `awaiting_approval` while the agent is `idle`, so the reminder does not make an idle agent look blocked: the agent state stays `idle`, while the tile still shows the reminder's attention highlight, as it always has. Any other hook the agent state ignores (for example `ready` arriving mid-turn after a compaction) leaves the tile unchanged too. The Codex and Gemini installers do not add `ready` or `start` yet, so a fresh Codex or Gemini session stays `unknown` until its first `done`: start it with its first message on the command line instead of delivering it with `send_input`.
+
+`send_keys` never changes the agent state. After a client answers a permission prompt with it, the state stays `awaiting_approval` until the agent's next hook; wait with `after_seq` for the `idle` that follows.
 
 ### `spawn_session`
 
@@ -54,13 +85,13 @@ A submitted `send_input` itself moves the state to `working` for every agent (an
 | `command` | string, at most 1023 bytes | Typed into the new shell; Architect appends a newline when needed. The shell may still be in canonical mode when the text arrives, and macOS keeps only 1024 bytes per line there, so longer commands are rejected: put them in a script and spawn `exec /path/to/script` |
 | `display_name` | string | Reserved for clients and future Architect UI |
 
-Result: `status: "spawned"`, `instance_id`, `session_id`, `slot_index`. Store `instance_id` with the `session_id`; both are needed for every later call. `session_id` is also exported to the shell as `ARCHITECT_SESSION_ID`, and ids are never reused while the app runs.
+Result: `status: "spawned"`, `instance_id`, `session_id`, `slot_index`. Store `instance_id` with the `session_id`; both are needed for every later call. `session_id` is also exported to the shell as `ARCHITECT_SESSION_ID`, and ids are never reused while the app runs. The new session takes the keyboard focus.
 
 To drive an agent, start it with `exec` (for example `exec claude --session-id <uuid>`): the agent then replaces the shell, so when it exits the session exits too and waiters see `exited`. `list_sessions` reports `foreground_agent` only for agents started as a job of the shell, so it is `null` for `exec`-started agents.
 
 ### `list_sessions`
 
-Optional `instance_id`. Result: `status: "ok"`, `instance_id`, and `sessions`, each with `session_id`, `slot_index`, `cwd`, `foreground_agent` (`claude`, `codex`, `gemini`, or `null`), `agent_state`, and `state_seq`.
+Optional `instance_id`. Result: `status: "ok"`, `instance_id`, and `sessions`, each with `session_id`, `slot_index`, `cwd`, `foreground_agent` (`claude`, `codex`, `gemini`, or `null`), `agent_state`, `state_seq`, `focused` (the session the keyboard goes to), `has_foreground_process` (a program other than the shell owns the terminal), and the terminal size in cells as `cols` and `rows`.
 
 ### `send_input`
 
@@ -74,6 +105,39 @@ Optional `instance_id`. Result: `status: "ok"`, `instance_id`, and `sessions`, e
 
 The text is encoded like a user paste: control characters that could end a bracketed paste early are replaced, and the text is wrapped in bracketed-paste markers when the terminal enabled them. With `require_idle`, the state check and the write are atomic, so two clients cannot both deliver into the same idle turn. With `submit: false` the text is typed as a draft and the state does not change. Without bracketed paste only one line (no CR or LF) of at most 1023 bytes is accepted, in both submit modes, because the program may still be in canonical mode, where macOS keeps 1024 bytes per line. Result: `status: "sent"`, `instance_id`, `session_id`, `state_seq` (the `working` state a submitted delivery recorded, or the unchanged state for a draft), and `bracketed_paste`.
 
+### `send_keys`
+
+| Argument | Type | Notes |
+| --- | --- | --- |
+| `instance_id` | string, required | |
+| `session_id` | integer, required | |
+| `keys` | array of 1 to 64 strings, required | Key chords, pressed in order |
+
+A chord is a key, optionally prefixed with modifiers joined by `+`: `enter`, `shift+tab`, `ctrl+c`, `alt+b`, `cmd+left`.
+
+- Keys: `enter` (`return`), `tab`, `escape` (`esc`), `backspace`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `insert`, `delete` (`del`), `f1`–`f12`, or one printable ASCII character.
+- Modifiers: `ctrl` (`control`), `alt` (`option`, `opt`, `meta`), `shift`, `cmd` (`command`, `super`).
+- Names are case-insensitive. A character is typed as written (`Y` is a capital Y); next to `ctrl`, `alt`, or `cmd` its case does not matter (`ctrl+C` is Ctrl+C).
+
+Each chord is one tap, encoded exactly like the same physical keys: the bytes follow the terminal's cursor-key mode and keyboard protocol (legacy, modifyOtherKeys, Kitty), including a release event when the program asked for those. Use it to answer prompts and drive TUIs (`["down", "enter"]`, `["y"]`, `["escape"]`, `["ctrl+c"]`); use `send_input` for text.
+
+All chords are encoded before any is written: when one cannot be represented in the terminal's current encoding (for example `cmd+c` outside the Kitty protocol), the call fails with `unsupported_key` and nothing is sent. Result: `status: "sent"`, `instance_id`, `session_id`, `keys_sent`.
+
+### `read_session`
+
+| Argument | Type | Notes |
+| --- | --- | --- |
+| `instance_id` | string, required | |
+| `session_id` | integer, required | |
+| `scope` | `screen` (default) or `history` | `screen` is the active screen, row by row as displayed. `history` is the scrollback followed by the screen, with soft-wrapped rows joined into the lines the program printed |
+| `max_lines` | integer, 1 to 10000 | Return only this many trailing lines |
+
+Result: `status: "ok"`, `instance_id`, `session_id`, `scope`, `text`, `truncated`, `cols`, `rows`, `cursor` (`row` and `col`, zero-based on the active screen), `alternate_screen` (a full-screen program owns the screen), `has_foreground_process`, `agent_state`, and `state_seq`.
+
+`text` is plain text without colors or escape sequences, with the blank rows below the last line removed. At most 64 KiB is returned: the end of the text is kept, cut at a line boundary, and `truncated` is `true` when lines were dropped for this limit or for `max_lines`. A session whose process exited can still be read until it is closed or restarted. The scrollback holds about 10 MB per session.
+
+Reading goes through the app's main loop. To follow a command that has no agent hooks, poll `read_session` a few times per second and watch `has_foreground_process` or the text; for agents, prefer `wait_for_session`, which costs the app nothing while it waits.
+
 ### `wait_for_session`
 
 | Argument | Type | Notes |
@@ -86,9 +150,85 @@ The text is encoded like a user paste: control characters that could end a brack
 
 Result: `status` is `matched`, `exited` (the session ended and `until` does not contain `exited`), or `timed_out`, plus `instance_id`, `session_id`, `agent_state`, and `state_seq`. A timeout is a normal result. Waits are held by the app's control listener and cost the app nothing while they are pending; make sure the MCP client's own tool-call timeout is longer than `timeout_ms`.
 
+### `notify_session`
+
+`instance_id`, `session_id`, and `signal` (`ready`, `start`, `awaiting_approval`, or `done`) are required. The signal is applied exactly as if the agent's hook had sent it over the notification socket: it updates the agent state (see the table above) and the tile's highlight. Use it for agents that have no hooks, or from a wrapper that knows when a turn ends. Result: `status: "ok"`, `instance_id`, `session_id`, `applied` (`false` when the agent state ignored the signal, for example `ready` in the middle of a turn), `agent_state`, and `state_seq`.
+
+### `clear_session`
+
+`instance_id` and `session_id` are required. Clears the screen and the scrollback and sends Ctrl+L so the shell redraws its prompt, like ⌘K. Fails with `session_busy` while a full-screen program owns the terminal. Result: `status: "cleared"`, `instance_id`, `session_id`.
+
+### `restart_session`
+
+`instance_id` and `session_id` are required. Starts a new shell in the tile of a session whose process exited, in the directory the session was in, like the tile's restart button. The restarted terminal is a new session: the result carries its new `session_id` together with `previous_session_id` and `slot_index`, and the old id reports `exited` from then on. Fails with `session_not_exited` while the process is still running; close a running session with `terminate_session`. Result: `status: "restarted"`.
+
+### `change_directory`
+
+`instance_id`, `session_id`, and `path` (an absolute existing directory) are required. Types `cd -- <path>` at the session's shell prompt, like picking a recent folder with ⌘O. Fails with `session_busy` while a program is running in the session (the command would be typed into that program) and with `invalid_cwd` when `path` is not an absolute existing directory. Result: `status: "changed"`, `instance_id`, `session_id`, `path`.
+
 ### `terminate_session`
 
 `instance_id` and `session_id` are required. The session closes like closing its tile: the shell gets SIGTERM, the PTY closes, and the agent receives SIGHUP. Result: `status: "terminated"`, `instance_id`, `session_id`.
+
+### `get_state`
+
+Optional `instance_id`. Result: `status: "ok"`, `instance_id`, `version`, and
+
+| Field | Meaning |
+| --- | --- |
+| `view_mode` | `grid` (all sessions as tiles) or `full` (the focused session fills the window) |
+| `transitioning` | A view animation is running; `view_mode` is the mode it ends in |
+| `focused_session_id`, `focused_slot` | The session the keyboard goes to (`null` when the focused grid slot is empty) and its slot |
+| `session_count` | Number of sessions |
+| `grid` | `cols` and `rows` of the tile grid |
+| `window` | `width` and `height` of the render target in pixels |
+| `terminal` | `cols` and `rows` of a terminal shown in full view |
+| `font_size` | Terminal font size in points |
+| `overlays` | `diff`, `reader`, `story`, `metrics`: which overlays are open |
+
+### `focus_session`
+
+| Argument | Type | Notes |
+| --- | --- | --- |
+| `instance_id` | string, required | |
+| `session_id` | integer, required | |
+| `view` | `grid` or `full` | Also switch the view mode |
+
+Gives the session the keyboard focus. In grid view the selection moves to its tile; in full view it becomes the displayed terminal, which also clears its attention highlight, as when the user switches to it. With `view: "full"` the session fills the window; with `view: "grid"` the window returns to the grid with the session selected. Result: `status: "focused"`, `instance_id`, `session_id`, `slot_index`, `view_mode`.
+
+### `set_view_mode`
+
+`instance_id` and `mode` (`grid` or `full`) are required. `full` expands the focused session; `grid` collapses back to the tile grid and fails with `view_unavailable` when there is only one terminal, which always fills the window. Asking for the current mode succeeds without changing anything. Result: `status: "ok"`, `instance_id`, `view_mode`, `focused_session_id`.
+
+View changes animate when animations are enabled. `focus_session`, `set_view_mode`, and the reader overlay end a view animation that is still running before they apply, so a sequence of calls never has to wait; the result reports the mode the new animation ends in.
+
+### `set_font_size`
+
+`instance_id` and `size` (integer points, 8 to 96) are required. Terminals are resized to the new cell size and the size is saved to `persistence.toml`, like the ⌘+/⌘− shortcuts. Result: `status: "ok"`, `instance_id`, `font_size`, and `terminal` (`cols` and `rows` in full view).
+
+### `show_overlay` / `hide_overlay`
+
+| Argument | Type | Notes |
+| --- | --- | --- |
+| `instance_id` | string, required | |
+| `overlay` | `diff`, `reader`, `story`, or `metrics` | Required for `show_overlay`; `hide_overlay` closes every overlay without it |
+| `session_id` | integer | `show_overlay` with `diff` or `reader` only; defaults to the focused session |
+| `path` | string | `show_overlay` with `story` only, and required there: the story file |
+
+- `diff`: the git diff (staged, unstaged, untracked) of the repository the session is in, like ⌘D. Fails with `overlay_unavailable` outside a git repository and when the working tree is clean.
+- `reader`: reader mode on a fresh snapshot of the session's history, like ⌘R. The reader always shows the focused session, so the session takes the focus.
+- `story`: the story viewer for a file, like `architect story <file>`. Fails with `overlay_unavailable` when the file cannot be read or is empty.
+- `metrics`: the performance HUD. Fails with `overlay_unavailable` unless `[metrics] enabled = true` is set in `config.toml`.
+
+The diff, reader, and story overlays share the window, so showing one closes the others; showing an overlay that is already open reloads it. Result of both tools: `status` (`shown` or `hidden`), `instance_id`, and `overlays` with the resulting state of all four.
+
+### `show_toast`
+
+`message` is required: one line of at most 255 bytes without control characters. Optional `instance_id`. Shows the message at the top of the window for about 2.5 seconds; a new toast replaces the one on screen. Result: `status: "shown"`, `instance_id`.
+
+### `quit_app`
+
+`instance_id` is required; `force` defaults to `false`. Quits like a confirmed ⌘Q: running agents are asked to exit and their sessions are saved so they resume on the next launch. Without `force` the call fails with `processes_running` while a program is running in any terminal, where ⌘Q would ask for confirmation. Result: `status: "quitting"`, `instance_id`; the app exits shortly after replying.
 
 ### Driving an agent turn by turn
 
@@ -98,27 +238,48 @@ wait_for_session(I, N, until: ["idle"], timeout_ms: 60000)                -> idl
 send_input(I, N, text: "<first message>", require_idle: true)             -> sent, seq D
 wait_for_session(I, N, until: ["idle", "awaiting_approval"], after_seq: D) -> idle: turn over
 send_input(I, N, text: "<next message>", require_idle: true)              -> sent, seq E
-wait_for_session(I, N, until: ["idle", "awaiting_approval"], after_seq: E) -> idle: turn over
+wait_for_session(I, N, until: ["idle", "awaiting_approval"], after_seq: E) -> awaiting_approval, seq A
+read_session(I, N)                                                         -> the permission prompt
+send_keys(I, N, keys: ["enter"])                                           -> approve
+wait_for_session(I, N, until: ["idle", "awaiting_approval"], after_seq: A) -> idle: turn over
 terminate_session(I, N)
 ```
 
-On `session_busy`, wait for `idle` again and retry. `awaiting_approval` means the agent needs a human in Architect. Use one session per agent conversation: an interactive agent keeps one model context per process, and resuming with the agent's own session id (`claude --resume`, `codex resume`) restores a conversation in a new session.
+On `session_busy`, wait for `idle` again and retry. `awaiting_approval` means the agent waits for a decision: show it to the user (`focus_session` with `view: "full"`, `show_toast`), or read the prompt and answer it with `send_keys`. Use one session per agent conversation: an interactive agent keeps one model context per process, and resuming with the agent's own session id (`claude --resume`, `codex resume`) restores a conversation in a new session.
+
+### Running a shell command
+
+```text
+spawn_session(cwd)                                    -> instance I, session N
+send_input(I, N, text: "make test")                   -> sent
+read_session(I, N)                                    -> has_foreground_process: true ... poll
+read_session(I, N, scope: "history", max_lines: 40)   -> has_foreground_process: false, the output
+```
 
 ### Error codes
 
 - `invalid_request`: the arguments do not match the schema
 - `app_not_running`: no running Architect app accepted the local control request, or it is shutting down
 - `full_grid`: every Architect terminal slot is already in use
-- `invalid_cwd`: `cwd` is not an absolute existing directory
+- `invalid_cwd`: `cwd` or `path` is not an absolute existing directory
 - `spawn_failed`: Architect accepted the request but could not create or initialize the terminal session
 - `session_not_found`: no session has this id
 - `instance_not_found`: the Architect instance named by `instance_id` is not running, or the request reached a different instance
 - `session_exited`: the session's process exited or the session was closed
-- `session_busy`: `require_idle` was set and the agent is not `idle`
+- `session_not_exited`: `restart_session` named a session whose process is still running
+- `session_busy`: the session cannot take the operation now: `require_idle` was set and the agent is not `idle`, a program is running where `change_directory` needs the shell prompt, or a full-screen program owns the terminal `clear_session` would clear
 - `input_not_ready`: the terminal cannot take the input yet, for example multi-line or over-long text before the program enabled bracketed paste
 - `input_failed`: writing to the terminal failed
+- `unsupported_key`: a `send_keys` chord has no encoding in the terminal's current keyboard mode; nothing was sent
+- `view_unavailable`: the requested view mode cannot be shown, for example grid view with a single terminal
+- `overlay_unavailable`: the overlay has nothing to show (no repository, clean tree, unreadable story file, metrics disabled)
+- `processes_running`: `quit_app` without `force` while programs are running
 - `too_many_waiters`: more than 64 `wait_for_session` calls are pending
 - `internal_error`: Architect failed while handling the request
+
+### Smoke test
+
+`scripts/mcp_smoke.py` drives every tool through `architect-mcp` against a running instance and checks the results: `python3 scripts/mcp_smoke.py --mcp zig-out/bin/architect-mcp`. It spawns its own sessions in a temporary directory, closes them, and restores the font size, so it can run against an instance in use; `--quit` ends with `quit_app` and is meant for a throwaway instance.
 
 ## Built-in Command (inside Architect terminals)
 

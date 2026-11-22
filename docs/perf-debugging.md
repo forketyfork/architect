@@ -118,10 +118,12 @@ textures plus per-tile overlays at up to 30 presents/s.
   large styled backlog, animates a spinner, and on SIGWINCH mimics codex's
   resize behavior (debounce, DEC 2026 begin, `ESC[3J`, re-print the last N
   transcript lines, DEC 2026 end).
-- For deterministic view toggles, temporarily add an env-gated auto-toggle to
-  the main loop in `runtime.zig` (set `.Expanding`, or call
-  `grid_nav.startCollapseToGrid`). Grid→Full is Cmd+Return; Full→Grid is the
-  escape-hold path (`RequestCollapseFocused`).
+- For deterministic view toggles, send `set_view_mode` (`{"instance_id": ...,
+  "mode": "full"}` or `"grid"`) or `focus_session` through the same control
+  socket; `get_state` returns the `instance_id` and reports `transitioning`
+  while the animation runs. They take the same paths as Cmd+Return (Grid→Full)
+  and the escape-hold collapse (Full→Grid). `send_keys`, `send_input`, and
+  `read_session` drive and inspect the sessions the same way.
 
 ## Codex resize behavior (measured on codex-cli 0.144.6)
 

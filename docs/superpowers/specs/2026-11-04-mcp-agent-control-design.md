@@ -1,7 +1,7 @@
 # Design: MCP tools for driving interactive agents
 
 **Date:** 2026-11-04
-**Status:** Implemented; follow-ups listed at the end. Tool reference: [`docs/ai-integration.md`](../../ai-integration.md)
+**Status:** Implemented; follow-ups listed at the end. Tool reference: [`docs/ai-integration.md`](../../ai-integration.md). Extended by [full control of Architect over MCP](2026-11-22-mcp-full-control-design.md), which adds terminal reading, key presses, and window control.
 
 ## Goal
 

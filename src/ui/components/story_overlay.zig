@@ -122,6 +122,10 @@ pub const StoryOverlayComponent = struct {
         return true;
     }
 
+    pub fn isShown(self: *const StoryOverlayComponent) bool {
+        return self.overlay.isShown();
+    }
+
     pub fn hide(self: *StoryOverlayComponent, now_ms: i64) void {
         self.overlay.hide(now_ms);
         self.scrollbar_state.hideNow();

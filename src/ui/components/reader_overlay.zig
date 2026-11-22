@@ -122,7 +122,16 @@ pub const ReaderOverlayComponent = struct {
             },
             .closed => {},
         }
+        return self.show(host, now_ms);
+    }
 
+    pub fn isShown(self: *const ReaderOverlayComponent) bool {
+        return self.overlay.isShown();
+    }
+
+    /// Opens the reader on a fresh snapshot of the focused session, replacing
+    /// whatever it showed before.
+    pub fn show(self: *ReaderOverlayComponent, host: *const types.UiHost, now_ms: i64) ToggleResult {
         if (host.focused_session >= self.sessions.len) return .unavailable;
 
         const session = self.sessions[host.focused_session];
@@ -137,7 +146,7 @@ pub const ReaderOverlayComponent = struct {
         return .opened;
     }
 
-    fn hide(self: *ReaderOverlayComponent, now_ms: i64) void {
+    pub fn hide(self: *ReaderOverlayComponent, now_ms: i64) void {
         self.overlay.hide(now_ms);
         self.scrollbar_state.hideNow();
         self.search_active = false;
