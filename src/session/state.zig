@@ -1860,20 +1860,25 @@ test "a program that replaced the shell through exec counts as a foreground proc
     var session = try SessionState.init(allocator, std.testing.io, 0, "/bin/sh", size, "sock", colors_mod.Theme.default(), null);
     defer session.deinit(allocator);
     try session.ensureSpawned();
+    const shell = session.shell orelse return error.TestUnexpectedResult;
+    const shell_pid = shell.child_pid;
 
-    // The child runs the shell only after its post-fork setup, so wait for it.
-    try waitForForegroundProcess(&session, false);
-
+    // The tty buffers the line until the login shell finishes its startup files.
     const exec_line = "exec sleep 30\n";
-    try std.testing.expectEqual(@as(isize, exec_line.len), std.c.write(session.shell.?.pty.master, exec_line.ptr, exec_line.len));
-    try waitForForegroundProcess(&session, true);
-    try std.testing.expectEqual(session.shell.?.child_pid, session.foregroundPgrp().?);
+    try std.testing.expectEqual(@as(isize, exec_line.len), std.c.write(shell.pty.master, exec_line.ptr, exec_line.len));
+    try waitForProcessName(shell_pid, "sleep");
+
+    try std.testing.expectEqual(@as(?posix.pid_t, shell_pid), session.foregroundPgrp());
+    try std.testing.expect(session.hasForegroundProcess());
 }
 
-fn waitForForegroundProcess(session: *const SessionState, expected: bool) !void {
+fn waitForProcessName(pid: posix.pid_t, name: []const u8) !void {
     var attempts: usize = 0;
-    while (attempts < 200) : (attempts += 1) {
-        if (session.hasForegroundProcess() == expected) return;
+    while (attempts < 400) : (attempts += 1) {
+        var buf: [32]u8 = undefined;
+        if (readProcessComm(pid, &buf)) |comm| {
+            if (std.mem.eql(u8, comm, name)) return;
+        }
         clock.sleepNanos(std.testing.io, 25 * std.time.ns_per_ms);
     }
     return error.TestUnexpectedResult;
