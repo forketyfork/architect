@@ -129,7 +129,9 @@ with `session_busy` while a program runs, because the `cd` would be typed into
 that program.
 
 A handler answers with a failure before it changes anything. For example,
-`show_overlay` closes the other overlays only after the requested one opened.
+`show_overlay` closes the other overlays only after the requested one opened,
+and an overlay that is already open keeps its content when the replacement
+(a clean or non-repository diff, an unreadable or empty story) cannot be loaded.
 
 ### Restart yields a new session id
 
@@ -142,8 +144,10 @@ talking to a different process.
 
 `architect-mcp` now negotiates the protocol version (`2024-11-05` to
 `2025-11-25`), returns usage `instructions` from `initialize`, and lists each
-tool with a `title` and `readOnlyHint` / `destructiveHint` / `idempotentHint`
-annotations. The tool catalog moved to `src/mcp/tools.zig`. A test checks it
+tool with a `title` and `readOnlyHint` / `destructiveHint` / `idempotentHint` /
+`openWorldHint` annotations. Tools that start or drive programs
+(`spawn_session`, `send_input`, `send_keys`) are destructive and open-world.
+The tool catalog moved to `src/mcp/tools.zig`. A test checks it
 against the control schema in both directions: every operation has a tool, and
 every property a tool's input schema lists is a field the argument parser
 knows.

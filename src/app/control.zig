@@ -692,6 +692,7 @@ pub const ParseError = error{
     InvalidKeys,
     MissingPath,
     InvalidPath,
+    RelativeStoryPath,
     MissingSignal,
     InvalidSignal,
     InvalidView,
@@ -737,6 +738,7 @@ pub fn parseErrorMessage(err: ParseError) []const u8 {
         error.InvalidKeys => "keys must be an array of 1 to 64 key chords such as \"enter\", \"escape\", \"up\", \"f5\", \"y\", \"ctrl+c\", or \"shift+tab\"",
         error.MissingPath => "path is required",
         error.InvalidPath => "path must be a non-empty string without NUL bytes and at most 4096 bytes",
+        error.RelativeStoryPath => "path must be an absolute file path",
         error.MissingSignal => "signal is required",
         error.InvalidSignal => "signal must be one of ready, start, awaiting_approval, done",
         error.InvalidView => "view must be \"grid\" or \"full\"",
@@ -952,6 +954,11 @@ fn parseShowOverlayArguments(allocator: std.mem.Allocator, object: ?std.json.Obj
 
     const session_id = if (session_value) |value| try parseSessionId(value) else null;
     const path = if (path_value) |value| try duplicateStringField(allocator, value, max_cwd_bytes, error.InvalidPath) else null;
+    errdefer if (path) |owned| allocator.free(owned);
+    // The story is opened by absolute path; a relative one has no directory to resolve against.
+    if (path) |owned| {
+        if (!std.fs.path.isAbsolute(owned)) return error.RelativeStoryPath;
+    }
     return .{ .instance_id = instance_id, .overlay = overlay, .session_id = session_id, .path = path };
 }
 
@@ -2327,6 +2334,7 @@ test "parseRequest rejects invalid arguments of the terminal, view, and app oper
         .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\"}", .err = error.MissingOverlay },
         .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"help\"}", .err = error.InvalidOverlay },
         .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"story\"}", .err = error.InvalidOverlayTarget },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"story\",\"path\":\"story.md\"}", .err = error.RelativeStoryPath },
         .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"diff\",\"path\":\"/tmp/x\"}", .err = error.InvalidOverlayTarget },
         .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"story\",\"path\":\"/tmp/x\",\"session_id\":1}", .err = error.InvalidOverlayTarget },
         .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"metrics\",\"session_id\":1}", .err = error.InvalidOverlayTarget },

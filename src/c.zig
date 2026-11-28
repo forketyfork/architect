@@ -243,6 +243,7 @@ pub const TTF_OpenFontIO = c_import.TTF_OpenFontIO;
 pub const TTF_CloseFont = c_import.TTF_CloseFont;
 pub const TTF_RenderGlyph_Blended = c_import.TTF_RenderGlyph_Blended;
 pub const TTF_GetStringSize = c_import.TTF_GetStringSize;
+pub const TTF_MeasureString = c_import.TTF_MeasureString;
 pub const TTF_RenderText_Blended = c_import.TTF_RenderText_Blended;
 pub const TTF_SetFontSize = c_import.TTF_SetFontSize;
 pub const TTF_GetFontSize = c_import.TTF_GetFontSize;

@@ -458,6 +458,13 @@ test "encodeChord types named keys, control characters, and text in the legacy e
     try expectChord(session, "shift+y", "Y");
     try expectChord(session, "1", "1");
     try expectChord(session, "/", "/");
+    try expectChord(session, "shift+1", "!");
+    try expectChord(session, "shift+/", "?");
+    try expectChord(session, "shift+;", ":");
+    try expectChord(session, "shift+-", "_");
+    try expectChord(session, "shift+\\", "|");
+    try expectChord(session, "shift+'", "\"");
+    try expectChord(session, "!", "!");
     try expectChord(session, "alt+b", "\x1bb");
     try expectChord(session, "ctrl+left", "\x1b[1;5D");
 }

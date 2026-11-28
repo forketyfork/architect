@@ -272,9 +272,8 @@ fn writeToolsListResult(
         try json.write(tool.destructive);
         try json.objectField("idempotentHint");
         try json.write(tool.idempotent);
-        // Every tool acts on the local Architect app only.
         try json.objectField("openWorldHint");
-        try json.write(false);
+        try json.write(tool.open_world);
         try json.endObject();
         try json.endObject();
     }
@@ -497,7 +496,13 @@ test "tools/list exposes every control operation with valid schemas on one line"
         try std.testing.expect(input_schema.object.get("properties").?.object.get("instance_id") != null);
 
         const annotations = (try jsonField(tool.object, "annotations")).object;
-        try std.testing.expect(!annotations.get("openWorldHint").?.bool);
+        // What a program started or driven through a terminal does is unbounded.
+        const runs_programs = switch (op) {
+            .spawn_session, .send_input, .send_keys => true,
+            else => false,
+        };
+        try std.testing.expectEqual(runs_programs, annotations.get("openWorldHint").?.bool);
+        if (runs_programs) try std.testing.expect(annotations.get("destructiveHint").?.bool);
         // A read-only tool cannot also be destructive.
         try std.testing.expect(!(annotations.get("readOnlyHint").?.bool and annotations.get("destructiveHint").?.bool));
     }

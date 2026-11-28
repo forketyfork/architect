@@ -1,6 +1,7 @@
 const std = @import("std");
 const env = @import("../env.zig");
 const session_state = @import("../session/state.zig");
+const terminal_actions = @import("terminal_actions.zig");
 
 const SessionState = session_state.SessionState;
 
@@ -26,15 +27,38 @@ pub fn shellQuotePath(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
 /// Clear current input line before sending command (Ctrl+U)
 const clear_line_prefix = "\x15";
 
-pub fn changeSessionDirectory(session: *SessionState, allocator: std.mem.Allocator, path: []const u8) !void {
+pub const ChangeDirectoryError = error{
+    /// The path holds a control character, which the line editor would act on
+    /// instead of taking it as part of the quoted path.
+    InvalidPath,
+    /// The quoted command does not fit one canonical-mode line, so the tty
+    /// would truncate it into a different command.
+    PathTooLong,
+} || std.mem.Allocator.Error;
+
+/// The bytes that make the shell `cd` into `path`: clear the input line,
+/// type the quoted command, press Enter.
+pub fn changeDirectoryCommand(allocator: std.mem.Allocator, path: []const u8) ChangeDirectoryError![]u8 {
+    for (path) |byte| {
+        if (std.ascii.isControl(byte)) return error.InvalidPath;
+    }
+
     var command: std.ArrayList(u8) = .empty;
-    defer command.deinit(allocator);
+    errdefer command.deinit(allocator);
 
     try command.appendSlice(allocator, clear_line_prefix ++ "cd -- ");
     try appendQuotedPath(&command, allocator, path);
+    if (command.items.len - clear_line_prefix.len > terminal_actions.max_unbracketed_input_bytes) return error.PathTooLong;
     try command.append(allocator, '\n');
 
-    try session.sendInput(command.items);
+    return command.toOwnedSlice(allocator);
+}
+
+pub fn changeSessionDirectory(session: *SessionState, allocator: std.mem.Allocator, path: []const u8) !void {
+    const command = try changeDirectoryCommand(allocator, path);
+    defer allocator.free(command);
+
+    try session.sendInput(command);
     try session.recordCwd(path);
 }
 
@@ -141,4 +165,55 @@ pub fn buildRemoveWorktreeCommand(allocator: std.mem.Allocator, path: []const u8
     try cmd.appendSlice(allocator, "\n");
 
     return cmd.toOwnedSlice(allocator);
+}
+
+test "changeDirectoryCommand clears the line, quotes the path and presses Enter" {
+    const allocator = std.testing.allocator;
+
+    const plain = try changeDirectoryCommand(allocator, "/tmp/a b");
+    defer allocator.free(plain);
+    try std.testing.expectEqualStrings("\x15cd -- '/tmp/a b'\n", plain);
+
+    const quoted = try changeDirectoryCommand(allocator, "/tmp/it's");
+    defer allocator.free(quoted);
+    try std.testing.expectEqualStrings("\x15cd -- '/tmp/it'\"'\"'s'\n", quoted);
+}
+
+test "changeDirectoryCommand rejects control characters the line editor would act on" {
+    const allocator = std.testing.allocator;
+    const hostile = [_][]const u8{
+        "/tmp/a\x15b", // Ctrl+U would erase the typed `cd -- '` and run the rest
+        "/tmp/a\nb",
+        "/tmp/a\rb",
+        "/tmp/a\x03b",
+        "/tmp/a\x1b[Ab",
+        "/tmp/a\x7fb",
+        "/tmp/a\tb",
+    };
+    for (hostile) |path| {
+        try std.testing.expectError(error.InvalidPath, changeDirectoryCommand(allocator, path));
+    }
+
+    const unicode = try changeDirectoryCommand(allocator, "/tmp/caf\u{e9} \u{1f600}");
+    allocator.free(unicode);
+}
+
+test "changeDirectoryCommand keeps the quoted command within one canonical-mode line" {
+    const allocator = std.testing.allocator;
+    const overhead = "cd -- ''".len;
+    const limit = terminal_actions.max_unbracketed_input_bytes;
+
+    var path: [limit]u8 = undefined;
+    @memset(&path, 'a');
+
+    const fits = try changeDirectoryCommand(allocator, path[0 .. limit - overhead]);
+    defer allocator.free(fits);
+    try std.testing.expectEqual(clear_line_prefix.len + limit + 1, fits.len);
+
+    try std.testing.expectError(error.PathTooLong, changeDirectoryCommand(allocator, path[0 .. limit - overhead + 1]));
+
+    // Every quote costs five bytes once escaped, so a short path can still overflow.
+    var quotes: [300]u8 = undefined;
+    @memset(&quotes, '\'');
+    try std.testing.expectError(error.PathTooLong, changeDirectoryCommand(allocator, &quotes));
 }

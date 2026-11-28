@@ -36,7 +36,7 @@ Example client configuration (Claude Code):
 claude mcp add architect -- architect-mcp
 ```
 
-`tools/list` returns the exact JSON schemas, a title, and behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`) for every tool; `initialize` returns usage instructions and accepts protocol versions `2024-11-05` through `2025-11-25`. All results are MCP structured content with a `status` field (the same JSON is repeated as text for clients without structured-content support); failures are tool errors (`isError: true`) with `status: "error"`, a stable `code`, and a `message`.
+`tools/list` returns the exact JSON schemas, a title, and behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) for every tool (`spawn_session`, `send_input`, and `send_keys` are marked destructive and open-world, because the programs they start or drive can do anything); `initialize` returns usage instructions and accepts protocol versions `2024-11-05` through `2025-11-25`. All results are MCP structured content with a `status` field (the same JSON is repeated as text for clients without structured-content support); failures are tool errors (`isError: true`) with `status: "error"`, a stable `code`, and a `message`.
 
 | Tool | Purpose |
 | --- | --- |
@@ -87,7 +87,7 @@ A submitted `send_input` itself moves the state to `working` for every agent (an
 
 Result: `status: "spawned"`, `instance_id`, `session_id`, `slot_index`. Store `instance_id` with the `session_id`; both are needed for every later call. `session_id` is also exported to the shell as `ARCHITECT_SESSION_ID`, and ids are never reused while the app runs. The new session takes the keyboard focus.
 
-To drive an agent, start it with `exec` (for example `exec claude --session-id <uuid>`): the agent then replaces the shell, so when it exits the session exits too and waiters see `exited`. `list_sessions` reports `foreground_agent` only for agents started as a job of the shell, so it is `null` for `exec`-started agents.
+To drive an agent, start it with `exec` (for example `exec claude --session-id <uuid>`): the agent then replaces the shell, so when it exits the session exits too and waiters see `exited`. `list_sessions` and `read_session` report such a session as having a foreground process, and `list_sessions` names the agent in `foreground_agent` the same way as for an agent started as a job of the shell.
 
 ### `list_sessions`
 
@@ -117,7 +117,7 @@ A chord is a key, optionally prefixed with modifiers joined by `+`: `enter`, `sh
 
 - Keys: `enter` (`return`), `tab`, `escape` (`esc`), `backspace`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `insert`, `delete` (`del`), `f1`–`f12`, or one printable ASCII character.
 - Modifiers: `ctrl` (`control`), `alt` (`option`, `opt`, `meta`), `shift`, `cmd` (`command`, `super`).
-- Names are case-insensitive. A character is typed as written (`Y` is a capital Y); next to `ctrl`, `alt`, or `cmd` its case does not matter (`ctrl+C` is Ctrl+C).
+- Names are case-insensitive. A character is typed as written (`Y` is a capital Y); next to `ctrl`, `alt`, or `cmd` its case does not matter (`ctrl+C` is Ctrl+C). `shift` with a digit or punctuation key types what a US keyboard types (`shift+1` is `!`, `shift+/` is `?`).
 
 Each chord is one tap, encoded exactly like the same physical keys: the bytes follow the terminal's cursor-key mode and keyboard protocol (legacy, modifyOtherKeys, Kitty), including a release event when the program asked for those. Use it to answer prompts and drive TUIs (`["down", "enter"]`, `["y"]`, `["escape"]`, `["ctrl+c"]`); use `send_input` for text.
 
@@ -224,7 +224,7 @@ The diff, reader, and story overlays share the window, so showing one closes the
 
 ### `show_toast`
 
-`message` is required: one line of at most 255 bytes without control characters. Optional `instance_id`. Shows the message at the top of the window for about 2.5 seconds; a new toast replaces the one on screen. Result: `status: "shown"`, `instance_id`.
+`message` is required: one line of at most 255 bytes without control characters. Optional `instance_id`. Shows the message at the top of the window for about 2.5 seconds; a new toast replaces the one on screen. A message wider than the window wraps onto more lines, and emoji are drawn at the text size. Result: `status: "shown"`, `instance_id`.
 
 ### `quit_app`
 
@@ -261,7 +261,7 @@ read_session(I, N, scope: "history", max_lines: 40)   -> has_foreground_process:
 - `invalid_request`: the arguments do not match the schema
 - `app_not_running`: no running Architect app accepted the local control request, or it is shutting down
 - `full_grid`: every Architect terminal slot is already in use
-- `invalid_cwd`: `cwd` or `path` is not an absolute existing directory
+- `invalid_cwd`: `cwd` or `path` is not an absolute existing directory; for `change_directory` also a `path` with control characters or one that does not fit a single 1023-byte shell line once quoted
 - `spawn_failed`: Architect accepted the request but could not create or initialize the terminal session
 - `session_not_found`: no session has this id
 - `instance_not_found`: the Architect instance named by `instance_id` is not running, or the request reached a different instance

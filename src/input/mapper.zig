@@ -123,8 +123,12 @@ fn encodeKey(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, options: 
     var text: [1]u8 = undefined;
     if (has_text) {
         text[0] = if (printable) @intCast(key) else if (key == c.SDLK_KP_PLUS) '+' else '-';
-        if ((mod & c.SDL_KMOD_SHIFT) != 0 and std.ascii.isLower(text[0])) {
-            text[0] = std.ascii.toUpper(text[0]);
+        if ((mod & c.SDL_KMOD_SHIFT) != 0) {
+            if (std.ascii.isLower(text[0])) {
+                text[0] = std.ascii.toUpper(text[0]);
+            } else if (text_keys == .typed) {
+                text[0] = usShifted(text[0]);
+            }
         }
     }
     try ghostty_vt.input.encodeKey(&writer, .{
@@ -142,6 +146,37 @@ fn encodeKey(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, options: 
         .unshifted_codepoint = if (printable) @intCast(key) else if (keypad_operator) text[0] else 0,
     }, options);
     return writer.end;
+}
+
+/// The character the US layout types for `key` with Shift held, for the keys
+/// whose shifted form is not the uppercase letter. SDL reports the unshifted
+/// keycode with a Shift modifier and delivers the shifted text separately; a
+/// typed chord has no such event, so it supplies the text itself.
+fn usShifted(key: u8) u8 {
+    return switch (key) {
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '`' => '~',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        else => key,
+    };
 }
 
 /// Encode functional and control key presses. Layout-dependent text is delivered by SDL_TEXT_INPUT.

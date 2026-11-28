@@ -95,31 +95,50 @@ pub const StoryOverlayComponent = struct {
         };
     }
 
+    /// Replaces the displayed story with the file's content. The replacement is
+    /// loaded and laid out first, so a failure leaves the current story as is.
     pub fn show(self: *StoryOverlayComponent, path: []const u8, now_ms: i64) bool {
+        const loaded = self.loadStory(path) catch |err| {
+            log.warn("failed to load story file {s}: {}", .{ path, err });
+            return false;
+        };
+
         self.clearContent();
-
-        const content = self.readFile(path) orelse {
-            log.warn("failed to read story file: {s}", .{path});
-            return false;
-        };
-        self.raw_content = content;
-
-        const path_dupe = self.allocator.dupe(u8, path) catch |err| {
-            log.warn("failed to duplicate story path: {}", .{err});
-            return false;
-        };
         if (self.file_path) |old| self.allocator.free(old);
-        self.file_path = path_dupe;
-
-        self.parseAndBuildLines();
-
-        if (self.lines.items.len == 0) {
-            log.warn("story file is empty: {s}", .{path});
-            return false;
-        }
+        self.raw_content = loaded.content;
+        self.file_path = loaded.path;
+        self.blocks = loaded.blocks;
+        self.lines = loaded.lines;
+        self.rebuildSearchMatches();
 
         self.overlay.show(now_ms);
         return true;
+    }
+
+    const LoadedStory = struct {
+        content: []u8,
+        path: []u8,
+        blocks: std.ArrayList(markdown_parser.DisplayBlock),
+        lines: std.ArrayList(markdown_renderer.RenderLine),
+    };
+
+    fn loadStory(self: *StoryOverlayComponent, path: []const u8) !LoadedStory {
+        if (!std.fs.path.isAbsolute(path)) return error.RelativeStoryPath;
+        const content = self.readFile(path) orelse return error.UnreadableStory;
+        errdefer self.allocator.free(content);
+
+        const path_dupe = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(path_dupe);
+
+        var blocks = try markdown_parser.parseStory(self.allocator, content);
+        errdefer markdown_parser.freeBlocks(self.allocator, &blocks);
+
+        const effective_wrap = if (self.wrap_cols > 0) self.wrap_cols else 120;
+        var lines = try markdown_renderer.buildLines(self.allocator, blocks.items, effective_wrap);
+        errdefer markdown_renderer.freeLines(self.allocator, &lines);
+        if (lines.items.len == 0) return error.EmptyStory;
+
+        return .{ .content = content, .path = path_dupe, .blocks = blocks, .lines = lines };
     }
 
     pub fn isShown(self: *const StoryOverlayComponent) bool {
@@ -147,17 +166,6 @@ pub const StoryOverlayComponent = struct {
             log.warn("failed to read story file {s}: {}", .{ path, err });
             return null;
         };
-    }
-
-    fn parseAndBuildLines(self: *StoryOverlayComponent) void {
-        markdown_parser.freeBlocks(self.allocator, &self.blocks);
-        self.blocks = markdown_parser.parseStory(self.allocator, self.raw_content orelse "") catch |err| {
-            log.warn("failed to parse story markdown: {}", .{err});
-            self.blocks = .empty;
-            return;
-        };
-
-        self.rebuildLines();
     }
 
     fn rebuildLines(self: *StoryOverlayComponent) void {
@@ -1226,3 +1234,49 @@ pub const StoryOverlayComponent = struct {
         .wantsFrame = wantsFrameFn,
     };
 };
+
+fn testOverlay() StoryOverlayComponent {
+    return .{ .allocator = std.testing.allocator, .io = std.testing.io, .opener = undefined };
+}
+
+fn deinitTestOverlay(overlay: *StoryOverlayComponent) void {
+    overlay.clearContent();
+    overlay.blocks.deinit(overlay.allocator);
+    overlay.lines.deinit(overlay.allocator);
+    overlay.matches.deinit(overlay.allocator);
+    overlay.link_hits.deinit(overlay.allocator);
+    overlay.search.deinit(overlay.allocator);
+    if (overlay.file_path) |path| overlay.allocator.free(path);
+}
+
+test "a story that fails to load leaves the displayed story untouched" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "first.md", .data = "# First\n\nbody\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "blank.md", .data = "" });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(dir);
+    const first = try std.fs.path.join(allocator, &.{ dir, "first.md" });
+    defer allocator.free(first);
+    const blank = try std.fs.path.join(allocator, &.{ dir, "blank.md" });
+    defer allocator.free(blank);
+    const missing = try std.fs.path.join(allocator, &.{ dir, "missing.md" });
+    defer allocator.free(missing);
+
+    var overlay = testOverlay();
+    defer deinitTestOverlay(&overlay);
+
+    try std.testing.expect(overlay.show(first, 0));
+    const shown_lines = overlay.lines.items.len;
+    try std.testing.expect(shown_lines > 0);
+
+    try std.testing.expect(!overlay.show(missing, 10));
+    try std.testing.expect(!overlay.show(blank, 10));
+    try std.testing.expect(!overlay.show("relative.md", 10));
+
+    try std.testing.expect(overlay.isShown());
+    try std.testing.expectEqual(shown_lines, overlay.lines.items.len);
+    try std.testing.expectEqualStrings(first, overlay.file_path.?);
+    try std.testing.expectEqualStrings("# First\n\nbody\n", overlay.raw_content.?);
+}

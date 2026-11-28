@@ -15,6 +15,7 @@ with: XDG_RUNTIME_DIR when set, otherwise HOME.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,7 +66,12 @@ class McpClient:
 
     def close(self):
         self.proc.stdin.close()
-        self.proc.wait(timeout=5)
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+            raise RuntimeError("architect-mcp did not exit after its input closed")
 
 
 def check(condition, description):
@@ -95,6 +101,37 @@ def poll(description, probe, timeout=15.0):
     raise AssertionError(f"timed out waiting for: {description} (last: {last!r})")
 
 
+class Cleanup:
+    """What the checks changed in the app, so a failed run can undo it."""
+
+    def __init__(self):
+        self.instance = None
+        self.sessions = set()
+        self.font_size = None
+
+    def track(self, session_id):
+        self.sessions.add(session_id)
+        return session_id
+
+    def run(self, client):
+        problems = []
+        if self.font_size is not None:
+            try:
+                client.call("set_font_size", instance_id=self.instance, size=self.font_size)
+            except (ToolError, RuntimeError, OSError) as err:
+                problems.append(f"could not restore the font size: {err}")
+        for session_id in sorted(self.sessions):
+            try:
+                client.call("terminate_session", instance_id=self.instance, session_id=session_id)
+            except ToolError as err:
+                if err.code != "session_not_found":
+                    problems.append(f"could not close session {session_id}: {err}")
+            except (RuntimeError, OSError) as err:
+                problems.append(f"could not close session {session_id}: {err}")
+        for problem in problems:
+            print(f"cleanup: {problem}", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mcp", default="zig-out/bin/architect-mcp")
@@ -103,6 +140,22 @@ def main():
 
     client = McpClient(args.mcp)
     workdir = os.path.realpath(tempfile.mkdtemp(prefix="architect-smoke-"))
+    cleanup = Cleanup()
+    try:
+        run_checks(client, args, workdir, cleanup)
+    finally:
+        # The app may be gone already (a failed run, or --quit); then there is
+        # nothing left to undo, and the reason is reported above.
+        cleanup.run(client)
+        shutil.rmtree(workdir, ignore_errors=True)
+        try:
+            client.close()
+        except (OSError, RuntimeError) as err:
+            print(f"cleanup: {err}", file=sys.stderr)
+    print("all checks passed")
+
+
+def run_checks(client, args, workdir, cleanup):
     other_dir = os.path.join(workdir, "other dir")
     os.mkdir(other_dir)
     story_path = os.path.join(workdir, "story.md")
@@ -128,6 +181,7 @@ def main():
     print("app state")
     state = client.call("get_state")
     instance = state["instance_id"]
+    cleanup.instance = instance
     original_font_size = state["font_size"]
     check(state["status"] == "ok" and state["session_count"] >= 1, "get_state reports the app")
     check(state["view_mode"] in ("grid", "full"), f"view mode is {state['view_mode']}")
@@ -144,7 +198,7 @@ def main():
         poll(f"output of `{command}`", lambda: marker in screen(session_id)["text"])
 
     print("spawn and terminal I/O")
-    first = client.call("spawn_session", cwd=workdir, instance_id=instance)["session_id"]
+    first = cleanup.track(client.call("spawn_session", cwd=workdir, instance_id=instance)["session_id"])
     info = session_info(first)
     check(info is not None and info["focused"], "the spawned session is listed and focused")
     check(info["cols"] > 0 and info["rows"] > 0, f"terminal is {info['cols']}x{info['rows']}")
@@ -202,7 +256,7 @@ def main():
     client.call("notify_session", instance_id=instance, session_id=first, signal="done")
 
     print("layout")
-    second = client.call("spawn_session", cwd=workdir, instance_id=instance)["session_id"]
+    second = cleanup.track(client.call("spawn_session", cwd=workdir, instance_id=instance)["session_id"])
     ready = client.call("notify_session", instance_id=instance, session_id=second, signal="ready")
     check(ready["applied"] and ready["agent_state"] == "idle", "ready makes a fresh agent idle")
     poll("the second shell prints a prompt", lambda: screen(second)["text"].strip())
@@ -225,10 +279,12 @@ def main():
 
     print("font size, toast, overlays")
     target_size = original_font_size + 1 if original_font_size < 96 else original_font_size - 1
+    cleanup.font_size = original_font_size
     resized = client.call("set_font_size", instance_id=instance, size=target_size)
     check(resized["font_size"] == target_size, f"font size becomes {target_size}")
     restored = client.call("set_font_size", instance_id=instance, size=original_font_size)
     check(restored["font_size"] == original_font_size, "font size is restored")
+    cleanup.font_size = None
     expect_error(
         "invalid_request",
         "set_font_size out of range",
@@ -277,20 +333,19 @@ def main():
         restarted["previous_session_id"] == second and restarted["session_id"] != second,
         "restart_session returns a new session id",
     )
-    second = restarted["session_id"]
+    cleanup.sessions.discard(second)
+    second = cleanup.track(restarted["session_id"])
     poll("the restarted shell prints a prompt", lambda: screen(second)["text"].strip())
 
     for session_id in (second, first):
         closed = client.call("terminate_session", instance_id=instance, session_id=session_id)
         check(closed["status"] == "terminated", f"session {session_id} is closed")
+        cleanup.sessions.discard(session_id)
     check(session_info(first) is None and session_info(second) is None, "closed sessions are no longer listed")
 
     if args.quit:
         print("quit")
         check(client.call("quit_app", instance_id=instance, force=True)["status"] == "quitting", "quit_app is accepted")
-
-    client.close()
-    print("all checks passed")
 
 
 if __name__ == "__main__":

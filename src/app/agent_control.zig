@@ -5,6 +5,7 @@
 //! board read by the control listener.
 
 const std = @import("std");
+const ghostty_vt = @import("ghostty-vt");
 const app_state = @import("app_state.zig");
 const control = @import("control.zig");
 const agent_state = @import("agent_state.zig");
@@ -217,7 +218,7 @@ pub fn readSession(
     // soft-wrapped rows back into the lines the program printed.
     const dumped = (switch (request.scope) {
         .screen => screen.dumpStringAlloc(allocator, .{ .active = .{} }),
-        .history => screen.dumpStringAllocUnwrapped(allocator, .{ .screen = .{} }),
+        .history => dumpHistoryTail(allocator, screen, terminal.rows, request.max_lines, control.max_read_text_bytes),
     }) catch |err| {
         log.warn("failed to read session {d}: {}", .{ session.id, err });
         completion.fail(io, .internal_error, "failed to read the terminal contents");
@@ -249,6 +250,47 @@ pub fn readSession(
         .agent_state = record.state,
         .state_seq = record.seq,
     });
+}
+
+/// Rows of history to try first when no line limit narrows the read.
+const default_history_window_rows: usize = 256;
+
+/// The unwrapped history and screen, starting late enough that the part
+/// `textTail` keeps is always inside. Sessions keep megabytes of scrollback and
+/// a read runs on the main loop, so the dump grows backwards from the bottom
+/// instead of copying all of it to discard most. The caller frees the result.
+fn dumpHistoryTail(
+    allocator: std.mem.Allocator,
+    screen: *const ghostty_vt.Screen,
+    screen_rows: usize,
+    max_lines: ?u32,
+    max_bytes: usize,
+) ![]const u8 {
+    const bottom = screen.pages.getBottomRight(.screen) orelse return error.UnknownPoint;
+    const total_rows = screen.pages.total_rows;
+    // The blank rows under the last printed line do not count toward the limits.
+    var window: usize = (max_lines orelse default_history_window_rows) + screen_rows;
+
+    while (true) {
+        var start_row = total_rows -| window;
+        // A soft-wrapped line continues across rows; start at its first row so
+        // the oldest line returned is whole.
+        while (start_row > 0) {
+            const pin = screen.pages.pin(.{ .screen = .{ .y = @intCast(start_row) } }) orelse return error.UnknownPoint;
+            if (!pin.rowAndCell().row.wrap_continuation) break;
+            start_row -= 1;
+        }
+        const top = screen.pages.pin(.{ .screen = .{ .y = @intCast(start_row) } }) orelse return error.UnknownPoint;
+
+        var builder: std.Io.Writer.Allocating = .init(allocator);
+        defer builder.deinit();
+        try screen.dumpString(&builder.writer, .{ .tl = top, .br = bottom, .unwrap = true });
+        const dumped = builder.written();
+
+        // The window was big enough once the limits cut into it.
+        if (start_row == 0 or textTail(dumped, max_lines, max_bytes).truncated) return try builder.toOwnedSlice();
+        window *|= 2;
+    }
 }
 
 pub const TextTail = struct {
@@ -379,7 +421,6 @@ const test_instance = control.InstanceId{
 };
 
 const TestSession = struct {
-    const ghostty_vt = @import("ghostty-vt");
     const posix_util = @import("../posix_util.zig");
     const shell_mod = @import("../shell.zig");
 
@@ -935,4 +976,48 @@ test "listSessions reports the focused session and terminal size" {
     try std.testing.expectEqual(@as(i64, 20), listed[1].object.get("cols").?.integer);
     try std.testing.expectEqual(@as(i64, 4), listed[1].object.get("rows").?.integer);
     try std.testing.expect(!listed[1].object.get("has_foreground_process").?.bool);
+}
+
+test "the history read dumps only the tail it returns, whole lines included" {
+    const allocator = std.testing.allocator;
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, allocator, .{
+        .cols = 20,
+        .rows = 4,
+        .max_scrollback_bytes = 4 * 1024 * 1024,
+    });
+    defer terminal.deinit(allocator);
+
+    var stream = terminal.vtStream();
+    defer stream.deinit();
+    var line_buf: [80]u8 = undefined;
+    for (0..3000) |index| {
+        // Every seventh line wraps over three rows, so some window edges land inside one.
+        const filler = if (index % 7 == 0) "-wrapped-wrapped-wrapped-wrapped-wrapped" else "";
+        stream.nextSlice(try std.fmt.bufPrint(&line_buf, "line {d}{s}\r\n", .{ index, filler }));
+    }
+
+    const screen = terminal.screens.active;
+    const whole = try screen.dumpStringAllocUnwrapped(allocator, .{ .screen = .{} });
+    defer allocator.free(whole);
+
+    const limits = [_]struct { max_lines: ?u32, max_bytes: usize }{
+        .{ .max_lines = 1, .max_bytes = 64 * 1024 },
+        .{ .max_lines = 5, .max_bytes = 64 * 1024 },
+        .{ .max_lines = 40, .max_bytes = 64 * 1024 },
+        .{ .max_lines = null, .max_bytes = 64 * 1024 },
+        .{ .max_lines = null, .max_bytes = 300 },
+        .{ .max_lines = 10_000, .max_bytes = 64 * 1024 },
+    };
+    for (limits) |limit| {
+        const bounded = try dumpHistoryTail(allocator, screen, terminal.rows, limit.max_lines, limit.max_bytes);
+        defer allocator.free(bounded);
+
+        const expected = textTail(whole, limit.max_lines, limit.max_bytes);
+        const actual = textTail(bounded, limit.max_lines, limit.max_bytes);
+        try std.testing.expectEqualStrings(expected.text, actual.text);
+        try std.testing.expectEqual(expected.truncated, actual.truncated);
+        if (limit.max_lines != null and limit.max_lines.? <= 40 or limit.max_bytes == 300) {
+            try std.testing.expect(bounded.len < whole.len / 4);
+        }
+    }
 }

@@ -1216,10 +1216,20 @@ fn handleChangeDirectoryRequest(
         return;
     }
 
-    worktree.changeSessionDirectory(session, allocator, request.path) catch |err| {
-        log.warn("control request failed to change directory of session {d}: {}", .{ session.id, err });
-        completion.fail(io, .input_failed, "failed to send the directory change to the shell");
-        return;
+    worktree.changeSessionDirectory(session, allocator, request.path) catch |err| switch (err) {
+        error.InvalidPath => {
+            completion.fail(io, .invalid_cwd, "path must not contain control characters");
+            return;
+        },
+        error.PathTooLong => {
+            completion.fail(io, .invalid_cwd, "path is too long to type at a prompt; at most 1023 bytes once quoted");
+            return;
+        },
+        else => {
+            log.warn("control request failed to change directory of session {d}: {}", .{ session.id, err });
+            completion.fail(io, .input_failed, "failed to send the directory change to the shell");
+            return;
+        },
     };
     context.session_interaction_component.setStatus(session.slot_index, .running);
     context.session_interaction_component.setAttention(session.slot_index, false, context.now);
@@ -1424,8 +1434,6 @@ fn handleShowOverlayRequest(
                 context.sessions[context.anim_state.focused_session].cwd_path
             else
                 null;
-            // Closing an open diff first saves its review comments.
-            if (host.diff_overlay.isShown()) host.diff_overlay.hide(now);
             switch (host.diff_overlay.show(cwd, now)) {
                 .opened => {},
                 .not_a_repo => {

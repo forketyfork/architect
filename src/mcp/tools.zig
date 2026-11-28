@@ -16,6 +16,9 @@ pub const Tool = struct {
     destructive: bool = false,
     /// Repeating the call with the same arguments has no further effect.
     idempotent: bool = false,
+    /// The tool can start programs or feed input to them, and those can reach
+    /// beyond Architect, such as files outside the app and network services.
+    open_world: bool = false,
 };
 
 const instance_id_schema =
@@ -113,6 +116,8 @@ pub const all = [_]Tool{
         .output_schema = output(
             \\"session_id":{"type":"integer"},"slot_index":{"type":"integer"},
         ),
+        .destructive = true,
+        .open_world = true,
     },
     .{
         .op = .list_sessions,
@@ -150,6 +155,8 @@ pub const all = [_]Tool{
         .output_schema = output(
             \\"session_id":{"type":"integer"},"state_seq":{"type":"integer"},"bracketed_paste":{"type":"boolean"},
         ),
+        .destructive = true,
+        .open_world = true,
     },
     .{
         .op = .wait_for_session,
@@ -246,6 +253,8 @@ pub const all = [_]Tool{
         .output_schema = output(
             \\"session_id":{"type":"integer"},"keys_sent":{"type":"integer"},
         ),
+        .destructive = true,
+        .open_world = true,
     },
     .{
         .op = .clear_session,

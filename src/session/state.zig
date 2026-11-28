@@ -911,14 +911,12 @@ pub const SessionState = struct {
         self.markDirty();
     }
 
-    /// Returns true when the PTY's foreground process group differs from the
-    /// shell's PID, indicating that a child process is currently running in
-    /// the terminal.
+    /// Returns true when something other than the shell is running in the
+    /// terminal: a child in the foreground process group, or a program that
+    /// replaced the shell through `exec` and so keeps its PID and group.
     pub fn hasForegroundProcess(self: *const SessionState) bool {
         if (!self.spawned or self.dead) return false;
-        const shell = self.shell orelse return false;
-        const fg_pgrp = self.foregroundPgrp() orelse return false;
-        return fg_pgrp != shell.child_pid;
+        return self.foregroundProgramPid() != null;
     }
 
     pub fn shellPid(self: *const SessionState) ?posix.pid_t {
@@ -931,6 +929,15 @@ pub const SessionState = struct {
         if (!self.spawned or self.dead) return null;
         const shell = self.shell orelse return null;
         return shell.pty.master;
+    }
+
+    /// The PID to inspect for the program that owns the terminal, or null while
+    /// the shell itself does.
+    fn foregroundProgramPid(self: *const SessionState) ?posix.pid_t {
+        const shell = self.shell orelse return null;
+        const fg_pgrp = self.foregroundPgrp() orelse return null;
+        if (fg_pgrp != shell.child_pid) return fg_pgrp;
+        return if (shellImageReplaced(shell.child_pid, self.shell_path)) shell.child_pid else null;
     }
 
     fn foregroundPgrp(self: *const SessionState) ?posix.pid_t {
@@ -991,14 +998,12 @@ pub const SessionState = struct {
     pub fn detectForegroundAgent(self: *const SessionState) ?AgentKind {
         if (builtin.os.tag != .macos) return null;
         if (!self.spawned or self.dead) return null;
-        const shell = self.shell orelse return null;
 
-        const fg_pgrp = self.foregroundPgrp() orelse return null;
-        log.debug("detectForegroundAgent: shell_pid={d} fg_pgrp={d}", .{ shell.child_pid, fg_pgrp });
-        if (fg_pgrp == shell.child_pid) {
+        const fg_pgrp = self.foregroundProgramPid() orelse {
             log.debug("detectForegroundAgent: shell is foreground, no agent", .{});
             return null;
-        }
+        };
+        log.debug("detectForegroundAgent: fg_pid={d}", .{fg_pgrp});
 
         if (detectAgentByPid(fg_pgrp)) |kind| {
             log.debug("detectForegroundAgent: fg_pgrp={d} result={s} (process inspection)", .{ fg_pgrp, kind.name() });
@@ -1079,6 +1084,24 @@ fn detectAgentByPid(pid: posix.pid_t) ?AgentKind {
     const result = detectAgentFromArgv(pid);
     log.debug("detectAgentByPid: argv scan for p_comm={s} result={?}", .{ comm, result });
     return result;
+}
+
+/// `exec <program>` swaps the shell's image without changing its PID or
+/// process group, so the shell stays "foreground" by PID. The process name
+/// still tells: it follows the executable, not the original shell.
+fn shellImageReplaced(pid: posix.pid_t, shell_path: []const u8) bool {
+    if (builtin.os.tag != .macos) return false;
+    var comm_buf: [32]u8 = undefined;
+    const comm = readProcessComm(pid, &comm_buf) orelse return false;
+    return !commNamesShell(comm, shell_path);
+}
+
+/// The kernel keeps at most 16 bytes of an executable's name in `p_comm`.
+const max_comm_len = 16;
+
+fn commNamesShell(comm: []const u8, shell_path: []const u8) bool {
+    const base = std.fs.path.basename(shell_path);
+    return std.mem.eql(u8, comm, base[0..@min(base.len, max_comm_len)]);
 }
 
 fn oscFallbackEligible(pid: posix.pid_t) bool {
@@ -1820,4 +1843,38 @@ test "scanOsc1Agent handles malformed and incomplete sequences" {
         0x1b, ']', '1', ';', 'x', 0x1b, '\\', // unknown icon with ST
     };
     try std.testing.expect(scanOsc1Agent(&data) == null);
+}
+
+test "commNamesShell compares the executable name, truncated like p_comm" {
+    try std.testing.expect(commNamesShell("zsh", "/bin/zsh"));
+    try std.testing.expect(commNamesShell("zsh", "/opt/homebrew/bin/zsh"));
+    try std.testing.expect(!commNamesShell("claude", "/bin/zsh"));
+    try std.testing.expect(!commNamesShell("zsh", "/bin/bash"));
+    try std.testing.expect(commNamesShell("a-very-long-shel", "/usr/bin/a-very-long-shell-name"));
+}
+
+test "a program that replaced the shell through exec counts as a foreground process" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const size = pty_mod.winsize{ .ws_row = 24, .ws_col = 80, .ws_xpixel = 0, .ws_ypixel = 0 };
+    var session = try SessionState.init(allocator, std.testing.io, 0, "/bin/sh", size, "sock", colors_mod.Theme.default(), null);
+    defer session.deinit(allocator);
+    try session.ensureSpawned();
+
+    // The child runs the shell only after its post-fork setup, so wait for it.
+    try waitForForegroundProcess(&session, false);
+
+    const exec_line = "exec sleep 30\n";
+    try std.testing.expectEqual(@as(isize, exec_line.len), std.c.write(session.shell.?.pty.master, exec_line.ptr, exec_line.len));
+    try waitForForegroundProcess(&session, true);
+    try std.testing.expectEqual(session.shell.?.child_pid, session.foregroundPgrp().?);
+}
+
+fn waitForForegroundProcess(session: *const SessionState, expected: bool) !void {
+    var attempts: usize = 0;
+    while (attempts < 200) : (attempts += 1) {
+        if (session.hasForegroundProcess() == expected) return;
+        clock.sleepNanos(std.testing.io, 25 * std.time.ns_per_ms);
+    }
+    return error.TestUnexpectedResult;
 }
