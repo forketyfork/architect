@@ -1,11 +1,23 @@
 const std = @import("std");
 const control = @import("control");
 const env = @import("../env.zig");
+const tools = @import("tools.zig");
 
 const log = std.log.scoped(.mcp);
-const protocol_version = "2025-11-25";
+/// Protocol revisions this server speaks, newest first. Tool titles,
+/// annotations, and structured results are optional additions that older
+/// clients ignore, so one implementation serves all of them.
+const supported_protocol_versions = [_][]const u8{ "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
 const server_name = "architect-mcp";
-const server_version = "0.1.0";
+const server_version = "0.2.0";
+const server_instructions =
+    "Architect is a terminal multiplexer for coding agents. Its terminals (sessions) are tiles in a grid; one " ++
+    "session has the keyboard focus and can fill the window (full view). Address a session with the instance_id " ++
+    "and session_id returned by spawn_session or list_sessions. Typical flow: spawn_session, send_input to type " ++
+    "text or send_keys to press keys, read_session to see the terminal, wait_for_session to block until an " ++
+    "agent's turn ends (needs the hooks installed by `architect hook`; without them, poll read_session), and " ++
+    "terminate_session to close. get_state, focus_session, set_view_mode, show_overlay, and show_toast control " ++
+    "what the user sees. The Architect app must already be running.";
 
 const JsonRpcErrorCode = enum(i32) {
     parse_error = -32700,
@@ -100,7 +112,7 @@ fn handleMessage(
     }
 
     if (std.mem.eql(u8, method_value.string, "initialize")) {
-        try writeInitializeResult(allocator, io, stdout_file, id_value);
+        try writeInitializeResult(allocator, io, stdout_file, id_value, object.get("params"));
     } else if (std.mem.eql(u8, method_value.string, "ping")) {
         try writeEmptyResult(allocator, io, stdout_file, id_value);
     } else if (std.mem.eql(u8, method_value.string, "tools/list")) {
@@ -163,11 +175,26 @@ fn handleToolsCall(
     }
 }
 
+/// The client's requested revision when this server speaks it, otherwise the
+/// newest one; the client then decides whether it can continue.
+fn negotiateProtocolVersion(params_value: ?std.json.Value) []const u8 {
+    const latest = supported_protocol_versions[0];
+    const params = params_value orelse return latest;
+    if (params != .object) return latest;
+    const requested = params.object.get("protocolVersion") orelse return latest;
+    if (requested != .string) return latest;
+    for (supported_protocol_versions) |version| {
+        if (std.mem.eql(u8, version, requested.string)) return version;
+    }
+    return latest;
+}
+
 fn writeInitializeResult(
     allocator: std.mem.Allocator,
     io: std.Io,
     stdout_file: std.Io.File,
     id_value: ?std.json.Value,
+    params_value: ?std.json.Value,
 ) !void {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
@@ -175,7 +202,7 @@ fn writeInitializeResult(
 
     try beginRpcResult(&json, id_value);
     try json.objectField("protocolVersion");
-    try json.write(protocol_version);
+    try json.write(negotiateProtocolVersion(params_value));
     try json.objectField("capabilities");
     try json.beginObject();
     try json.objectField("tools");
@@ -189,6 +216,8 @@ fn writeInitializeResult(
     try json.objectField("version");
     try json.write(server_version);
     try json.endObject();
+    try json.objectField("instructions");
+    try json.write(server_instructions);
     try endRpcResult(&json);
 
     try writeJsonLine(io, stdout_file, out.written());
@@ -223,16 +252,29 @@ fn writeToolsListResult(
     try beginRpcResult(&json, id_value);
     try json.objectField("tools");
     try json.beginArray();
-    for (tools) |tool| {
+    for (tools.all) |tool| {
         try json.beginObject();
         try json.objectField("name");
         try json.write(@tagName(tool.op));
+        try json.objectField("title");
+        try json.write(tool.title);
         try json.objectField("description");
         try json.write(tool.description);
         try json.objectField("inputSchema");
         try json.print("{s}", .{tool.input_schema});
         try json.objectField("outputSchema");
         try json.print("{s}", .{tool.output_schema});
+        try json.objectField("annotations");
+        try json.beginObject();
+        try json.objectField("readOnlyHint");
+        try json.write(tool.read_only);
+        try json.objectField("destructiveHint");
+        try json.write(tool.destructive);
+        try json.objectField("idempotentHint");
+        try json.write(tool.idempotent);
+        try json.objectField("openWorldHint");
+        try json.write(tool.open_world);
+        try json.endObject();
         try json.endObject();
     }
     try json.endArray();
@@ -240,135 +282,6 @@ fn writeToolsListResult(
 
     try writeJsonLine(io, stdout_file, out.written());
 }
-
-const Tool = struct {
-    op: control.Op,
-    description: []const u8,
-    input_schema: []const u8,
-    output_schema: []const u8,
-};
-
-const instance_id_schema =
-    \\{"type":"string","description":"Architect instance that owns the session, as returned by spawn_session or list_sessions. Session ids are only unique within one instance."}
-;
-
-const session_id_schema =
-    \\{"type":"integer","minimum":0,"description":"Architect session id returned by spawn_session or list_sessions."}
-;
-
-const agent_state_schema =
-    \\{"type":"string","enum":["unknown","working","awaiting_approval","idle","exited"]}
-;
-
-/// Failures share the success schema's `status` field, so every output schema
-/// also allows the error fields.
-const error_properties =
-    \\"code":{"type":"string"},"message":{"type":"string"}
-;
-
-/// Tool schemas are written into a single JSON-RPC line, so the multiline
-/// literals used for readability must not contribute newlines.
-fn oneLine(comptime text: []const u8) []const u8 {
-    comptime {
-        @setEvalBranchQuota(100_000);
-        var buf: [text.len]u8 = undefined;
-        var len: usize = 0;
-        for (text) |byte| {
-            if (byte == '\n') continue;
-            buf[len] = byte;
-            len += 1;
-        }
-        const final = buf[0..len].*;
-        return &final;
-    }
-}
-
-const tools = [_]Tool{
-    .{
-        .op = .spawn_session,
-        .description = "Ask the running Architect app to create a terminal session in a working directory.",
-        .input_schema = oneLine(
-            \\{"type":"object","additionalProperties":false,"required":["cwd"],"properties":{
-            \\"cwd":{"type":"string","description":"Absolute working directory for the new Architect terminal session."},
-            \\"command":{"type":"string","maxLength":1023,"description":"Optional command text typed into the new shell; Architect appends a newline. At most 1023 bytes, the terminal line limit; put longer commands in a script."},
-            \\"display_name":{"type":"string","description":"Optional display label reserved for clients and future Architect UI."},
-            \\"instance_id":{"type":"string","description":"Optional Architect instance to spawn in; defaults to the newest running instance."}}}
-        ),
-        .output_schema = oneLine(
-            \\{"type":"object","required":["status"],"properties":{"status":{"type":"string"},
-            \\"instance_id":{"type":"string"},"session_id":{"type":"integer"},"slot_index":{"type":"integer"},
-        ++ error_properties ++ "}}"),
-    },
-    .{
-        .op = .list_sessions,
-        .description = "List the running Architect terminal sessions with their working directory, foreground agent, " ++
-            "and agent state (driven by the agent hooks installed with `architect hook`).",
-        .input_schema =
-        \\{"type":"object","additionalProperties":false,"properties":{"instance_id":{"type":"string","description":"Optional Architect instance to list; defaults to the newest running instance."}}}
-        ,
-        .output_schema = oneLine(
-            \\{"type":"object","required":["status"],"properties":{"status":{"type":"string"},"instance_id":{"type":"string"},
-            \\"sessions":{"type":"array","items":{"type":"object","properties":{
-            \\"session_id":{"type":"integer"},"slot_index":{"type":"integer"},
-            \\"cwd":{"type":["string","null"]},"foreground_agent":{"type":["string","null"]},
-            \\"agent_state":
-        ++ agent_state_schema ++
-            \\,"state_seq":{"type":"integer"}}}},
-        ++ error_properties ++ "}}"),
-    },
-    .{
-        .op = .send_input,
-        .description = "Type text into an Architect session as a paste, then press Enter unless submit is false. " ++
-            "Use require_idle to deliver only when the agent finished its turn; the check and the write are atomic.",
-        .input_schema = oneLine(
-            \\{"type":"object","additionalProperties":false,"required":["instance_id","session_id","text"],"properties":{
-            \\"instance_id":
-        ++ instance_id_schema ++
-            \\,"session_id":
-        ++ session_id_schema ++
-            \\,"text":{"type":"string","minLength":1,"description":"Text to paste. Control characters are stripped like a user paste."},
-            \\"submit":{"type":"boolean","default":true,"description":"Press Enter after the text."},
-            \\"require_idle":{"type":"boolean","default":false,"description":"Fail with session_busy unless the agent state is idle."}}}
-        ),
-        .output_schema = oneLine(
-            \\{"type":"object","required":["status"],"properties":{"status":{"type":"string"},
-            \\"instance_id":{"type":"string"},"session_id":{"type":"integer"},"state_seq":{"type":"integer"},"bracketed_paste":{"type":"boolean"},
-        ++ error_properties ++ "}}"),
-    },
-    .{
-        .op = .wait_for_session,
-        .description = "Block until an Architect session's agent state is one of `until` with a state_seq greater than " ++
-            "after_seq, the session exits, or timeout_ms passes. timeout_ms 0 returns the current state. " ++
-            "The helper answers one call at a time, so run one helper per concurrent waiter.",
-        .input_schema = oneLine(
-            \\{"type":"object","additionalProperties":false,"required":["instance_id","session_id","until"],"properties":{
-            \\"instance_id":
-        ++ instance_id_schema ++
-            \\,"session_id":
-        ++ session_id_schema ++
-            \\,"until":{"type":"array","minItems":1,"items":
-        ++ agent_state_schema ++
-            \\},"after_seq":{"type":"integer","minimum":0,"default":0,"description":"Only states recorded after this sequence number match."},
-            \\"timeout_ms":{"type":"integer","minimum":0,"maximum":600000,"default":30000}}}
-        ),
-        .output_schema = oneLine(
-            \\{"type":"object","required":["status"],"properties":{"status":{"type":"string","enum":["matched","exited","timed_out","error"]},
-            \\"instance_id":{"type":"string"},"session_id":{"type":"integer"},"agent_state":
-        ++ agent_state_schema ++
-            \\,"state_seq":{"type":"integer"},
-        ++ error_properties ++ "}}"),
-    },
-    .{
-        .op = .terminate_session,
-        .description = "Close an Architect terminal session like closing its tile: the shell is terminated and the agent receives SIGHUP.",
-        .input_schema =
-        \\{"type":"object","additionalProperties":false,"required":["instance_id","session_id"],"properties":{"instance_id":
-        ++ instance_id_schema ++ ",\"session_id\":" ++ session_id_schema ++ "}}",
-        .output_schema =
-        \\{"type":"object","required":["status"],"properties":{"status":{"type":"string"},"instance_id":{"type":"string"},"session_id":{"type":"integer"},
-        ++ error_properties ++ "}}",
-    },
-};
 
 fn writeToolSuccess(
     allocator: std.mem.Allocator,
@@ -498,37 +411,80 @@ fn writeJsonLine(io: std.Io, stdout_file: std.Io.File, bytes: []const u8) !void 
     try stdout_file.writeStreamingAll(io, "\n");
 }
 
-test "tools/list exposes every control operation with valid schemas on one line" {
-    const allocator = std.testing.allocator;
+fn toolsListLine(allocator: std.mem.Allocator) ![]u8 {
     const io = std.testing.io;
-
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
     const out = try tmp.dir.createFile(io, "tools-list.jsonl", .{ .truncate = true });
-
     const id = std.json.Value{ .integer = 1 };
     try writeToolsListResult(allocator, io, out, id);
     out.close(io);
 
-    const input = try tmp.dir.readFileAlloc(io, "tools-list.jsonl", allocator, .limited(64 * 1024));
-    defer allocator.free(input);
-    const line = std.mem.trimEnd(u8, input, "\n");
+    const output = try tmp.dir.readFileAlloc(io, "tools-list.jsonl", allocator, .limited(256 * 1024));
+    defer allocator.free(output);
+    const line = std.mem.trimEnd(u8, output, "\n");
     try std.testing.expect(std.mem.indexOfScalar(u8, line, '\n') == null);
+    return try allocator.dupe(u8, line);
+}
+
+fn jsonField(object: std.json.ObjectMap, name: []const u8) !std.json.Value {
+    return object.get(name) orelse error.TestUnexpectedResult;
+}
+
+/// The `tools` array of a parsed `tools/list` response.
+fn listedTools(parsed: std.json.Parsed(std.json.Value)) ![]const std.json.Value {
+    const result = try jsonField(parsed.value.object, "result");
+    return (try jsonField(result.object, "tools")).array.items;
+}
+
+/// Whether the operation acts on something only one Architect app has: a
+/// session, or that app's window. Those must name the app.
+fn requiresInstance(op: control.Op) bool {
+    return switch (op) {
+        .spawn_session, .list_sessions, .get_state, .show_toast => false,
+        .send_input,
+        .wait_for_session,
+        .terminate_session,
+        .read_session,
+        .send_keys,
+        .clear_session,
+        .restart_session,
+        .change_directory,
+        .notify_session,
+        .focus_session,
+        .set_view_mode,
+        .set_font_size,
+        .show_overlay,
+        .hide_overlay,
+        .quit_app,
+        => true,
+    };
+}
+
+test "tools/list exposes every control operation with valid schemas on one line" {
+    const allocator = std.testing.allocator;
+
+    const line = try toolsListLine(allocator);
+    defer allocator.free(line);
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, line, .{});
     defer parsed.deinit();
 
-    const result_value = parsed.value.object.get("result") orelse return error.TestUnexpectedResult;
-    const tools_value = result_value.object.get("tools") orelse return error.TestUnexpectedResult;
-    const listed = tools_value.array.items;
+    const listed = try listedTools(parsed);
     const ops = std.enums.values(control.Op);
     try std.testing.expectEqual(ops.len, listed.len);
     for (ops, listed) |op, tool| {
         try std.testing.expectEqualStrings(@tagName(op), tool.object.get("name").?.string);
+        try std.testing.expect(tool.object.get("title").?.string.len > 0);
+        try std.testing.expect(tool.object.get("description").?.string.len > 0);
         const input_schema = tool.object.get("inputSchema") orelse return error.TestUnexpectedResult;
         try std.testing.expectEqualStrings("object", input_schema.object.get("type").?.string);
+        try std.testing.expect(!input_schema.object.get("additionalProperties").?.bool);
         const output_schema = tool.object.get("outputSchema") orelse return error.TestUnexpectedResult;
-        try std.testing.expect(output_schema.object.get("properties").?.object.get("code") != null);
+        const output_properties = (try jsonField(output_schema.object, "properties")).object;
+        try std.testing.expect(output_properties.get("status") != null);
+        try std.testing.expect(output_properties.get("code") != null);
+        try std.testing.expect(output_properties.get("message") != null);
         // Session ids are only unique per app, so operations on an existing
         // session must name the instance that owns it.
         const required = (input_schema.object.get("required") orelse std.json.Value{ .array = .init(allocator) }).array.items;
@@ -536,12 +492,93 @@ test "tools/list exposes every control operation with valid schemas on one line"
         for (required) |field| {
             if (std.mem.eql(u8, field.string, "instance_id")) requires_instance = true;
         }
-        const session_op = switch (op) {
-            .send_input, .wait_for_session, .terminate_session => true,
-            .spawn_session, .list_sessions => false,
-        };
-        try std.testing.expectEqual(session_op, requires_instance);
+        try std.testing.expectEqual(requiresInstance(op), requires_instance);
         try std.testing.expect(input_schema.object.get("properties").?.object.get("instance_id") != null);
+
+        const annotations = (try jsonField(tool.object, "annotations")).object;
+        // What a program started or driven through a terminal does is unbounded.
+        const runs_programs = switch (op) {
+            .spawn_session, .send_input, .send_keys => true,
+            else => false,
+        };
+        try std.testing.expectEqual(runs_programs, annotations.get("openWorldHint").?.bool);
+        if (runs_programs) try std.testing.expect(annotations.get("destructiveHint").?.bool);
+        // A read-only tool cannot also be destructive.
+        try std.testing.expect(!(annotations.get("readOnlyHint").?.bool and annotations.get("destructiveHint").?.bool));
+    }
+}
+
+test "every input schema property is accepted by the argument parser and nothing else is" {
+    const allocator = std.testing.allocator;
+
+    const line = try toolsListLine(allocator);
+    defer allocator.free(line);
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, line, .{});
+    defer parsed.deinit();
+    const listed = try listedTools(parsed);
+
+    for (std.enums.values(control.Op), listed) |op, tool| {
+        const input_schema = try jsonField(tool.object, "inputSchema");
+        const properties = (try jsonField(input_schema.object, "properties")).object;
+
+        // A field outside the schema is refused...
+        var unknown: std.json.ObjectMap = .empty;
+        defer unknown.deinit(allocator);
+        try unknown.put(allocator, "not_a_field", .{ .bool = true });
+        try std.testing.expectError(error.UnknownField, control.parseArguments(allocator, op, .{ .object = unknown }));
+
+        // ...and each field in it is known: given alone with a value of the
+        // wrong type, the parser complains about that value or about another
+        // field that is missing, never about an unknown field.
+        var iter = properties.iterator();
+        while (iter.next()) |entry| {
+            var single: std.json.ObjectMap = .empty;
+            defer single.deinit(allocator);
+            try single.put(allocator, entry.key_ptr.*, .{ .float = 0.5 });
+            if (control.parseArguments(allocator, op, .{ .object = single })) |request| {
+                var owned = request;
+                owned.deinit(allocator);
+                std.debug.print("{s}: field {s} accepted a float\n", .{ @tagName(op), entry.key_ptr.* });
+                return error.TestUnexpectedResult;
+            } else |err| {
+                if (err == error.UnknownField) {
+                    std.debug.print("{s}: schema lists {s}, which the parser does not know\n", .{ @tagName(op), entry.key_ptr.* });
+                    return error.TestUnexpectedResult;
+                }
+            }
+        }
+    }
+}
+
+test "initialize negotiates the protocol version and returns instructions" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const Case = struct { params: []const u8, expected: []const u8 };
+    const cases = [_]Case{
+        .{ .params = "{\"protocolVersion\":\"2025-06-18\"}", .expected = "2025-06-18" },
+        .{ .params = "{\"protocolVersion\":\"2024-11-05\"}", .expected = "2024-11-05" },
+        .{ .params = "{\"protocolVersion\":\"1999-01-01\"}", .expected = supported_protocol_versions[0] },
+        .{ .params = "{}", .expected = supported_protocol_versions[0] },
+    };
+    for (cases) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var params = try std.json.parseFromSlice(std.json.Value, allocator, case.params, .{});
+        defer params.deinit();
+
+        const out = try tmp.dir.createFile(io, "initialize.jsonl", .{ .truncate = true });
+        try writeInitializeResult(allocator, io, out, std.json.Value{ .integer = 1 }, params.value);
+        out.close(io);
+
+        const output = try tmp.dir.readFileAlloc(io, "initialize.jsonl", allocator, .limited(16 * 1024));
+        defer allocator.free(output);
+        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, std.mem.trim(u8, output, "\n"), .{});
+        defer parsed.deinit();
+        const result = (try jsonField(parsed.value.object, "result")).object;
+        try std.testing.expectEqualStrings(case.expected, result.get("protocolVersion").?.string);
+        try std.testing.expect(result.get("instructions").?.string.len > 0);
+        try std.testing.expect(result.get("capabilities").?.object.get("tools") != null);
     }
 }
 

@@ -4,6 +4,64 @@ const types = @import("../types.zig");
 const FirstFrameGuard = @import("../first_frame_guard.zig").FirstFrameGuard;
 const UiComponent = @import("../component.zig").UiComponent;
 const font_cache = @import("../../font_cache.zig");
+const text_render = @import("../text_render.zig");
+const utf8_text = @import("../utf8_text.zig");
+
+const log = std.log.scoped(.toast);
+
+const Segment = struct { start: usize, end: usize };
+
+const FontMeasurer = struct {
+    font: *c.TTF_Font,
+
+    /// Bytes of `text` that fit in `max_width` pixels, always ending at a character boundary.
+    fn fit(self: FontMeasurer, text: []const u8, max_width: c_int) usize {
+        var width: c_int = 0;
+        var length: usize = 0;
+        if (!c.TTF_MeasureString(self.font, text.ptr, text.len, max_width, &width, &length)) return 0;
+        return length;
+    }
+};
+
+/// Splits one line of text into segments no wider than `max_width`, breaking
+/// at spaces where possible. A character wider than the limit still gets a
+/// segment of its own. Returns the segment count, at most `out.len`.
+fn wrapLine(measurer: anytype, line: []const u8, max_width: c_int, out: []Segment) usize {
+    if (out.len == 0) return 0;
+    if (line.len == 0) {
+        out[0] = .{ .start = 0, .end = 0 };
+        return 1;
+    }
+
+    var count: usize = 0;
+    var start: usize = 0;
+    while (start < line.len and count < out.len) {
+        const rest = line[start..];
+        var fit = measurer.fit(rest, max_width);
+        if (fit == 0) fit = utf8_text.decodeAt(rest, 0).len;
+        if (fit >= rest.len) {
+            out[count] = .{ .start = start, .end = line.len };
+            count += 1;
+            break;
+        }
+
+        var end = start + fit;
+        var next = end;
+        if (rest[fit] == ' ') {
+            next = end + 1;
+        } else if (std.mem.lastIndexOfScalar(u8, rest[0..fit], ' ')) |space| {
+            if (space > 0) {
+                end = start + space;
+                next = end + 1;
+            }
+        }
+        out[count] = .{ .start = start, .end = end };
+        count += 1;
+        start = next;
+        while (start < line.len and line[start] == ' ') start += 1;
+    }
+    return count;
+}
 
 pub const ToastComponent = struct {
     allocator: std.mem.Allocator,
@@ -15,9 +73,12 @@ pub const ToastComponent = struct {
     message_len: usize = 0,
 
     font_generation: u64 = 0,
-    texture: ?*c.SDL_Texture = null,
-    tex_w: c_int = 0,
-    tex_h: c_int = 0,
+    lines: [max_toast_lines]?text_render.TextTex = [_]?text_render.TextTex{null} ** max_toast_lines,
+    line_count: usize = 0,
+    box_w: c_int = 0,
+    box_h: c_int = 0,
+    /// Window width the lines were wrapped for.
+    wrap_window_w: c_int = 0,
     dirty: bool = true,
 
     const notification_font_size: c_int = 36;
@@ -26,7 +87,9 @@ pub const ToastComponent = struct {
     const notification_bg_max_alpha: u8 = 200;
     const notification_border_max_alpha: u8 = 180;
     const max_toast_lines: usize = 16;
-    const max_line_length: usize = 256;
+    /// Space kept free on each side of the toast box, beyond its padding.
+    const window_margin: c_int = 20;
+    const box_padding: c_int = 20;
 
     pub fn init(allocator: std.mem.Allocator) !*ToastComponent {
         const comp = try allocator.create(ToastComponent);
@@ -43,7 +106,7 @@ pub const ToastComponent = struct {
     }
 
     pub fn show(self: *ToastComponent, message: []const u8, now: i64) void {
-        const len = @min(message.len, self.message.len - 1);
+        const len = utf8_text.truncatedLen(message, self.message.len - 1);
         @memcpy(self.message[0..len], message[0..len]);
         self.message[len] = 0;
         self.message_len = len;
@@ -54,10 +117,7 @@ pub const ToastComponent = struct {
     }
 
     pub fn destroy(self: *ToastComponent, renderer: *c.SDL_Renderer) void {
-        if (self.texture) |tex| {
-            c.SDL_DestroyTexture(tex);
-            self.texture = null;
-        }
+        self.destroyLines();
         self.allocator.destroy(self);
         _ = renderer;
     }
@@ -93,26 +153,24 @@ pub const ToastComponent = struct {
             self.font_generation = cache.generation;
             self.dirty = true;
         }
-        self.ensureTexture(renderer, cache, host.theme) catch return;
-        const texture = self.texture orelse return;
-
-        var text_width_f: f32 = 0;
-        var text_height_f: f32 = 0;
-        _ = c.SDL_GetTextureSize(texture, &text_width_f, &text_height_f);
-
-        const text_width: c_int = @intFromFloat(text_width_f);
-        const text_height: c_int = @intFromFloat(text_height_f);
+        if (self.wrap_window_w != host.window_w) {
+            self.wrap_window_w = host.window_w;
+            self.dirty = true;
+        }
+        self.ensureLines(renderer, cache, host.theme, host.window_w) catch |err| {
+            log.warn("failed to render toast: {}", .{err});
+            return;
+        };
 
         const padding: c_int = 30;
-        const bg_padding: c_int = 20;
-        const x = @divFloor(host.window_w - text_width, 2);
+        const x = @divFloor(host.window_w - self.box_w, 2);
         const y = padding;
 
         const bg_rect = c.SDL_FRect{
-            .x = @as(f32, @floatFromInt(x - bg_padding)),
-            .y = @as(f32, @floatFromInt(y - bg_padding)),
-            .w = @as(f32, @floatFromInt(text_width + bg_padding * 2)),
-            .h = @as(f32, @floatFromInt(text_height + bg_padding * 2)),
+            .x = @as(f32, @floatFromInt(x - box_padding)),
+            .y = @as(f32, @floatFromInt(y - box_padding)),
+            .w = @as(f32, @floatFromInt(self.box_w + box_padding * 2)),
+            .h = @as(f32, @floatFromInt(self.box_h + box_padding * 2)),
         };
 
         _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
@@ -126,102 +184,75 @@ pub const ToastComponent = struct {
         _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, border_alpha);
         _ = c.SDL_RenderRect(renderer, &bg_rect);
 
-        _ = c.SDL_SetTextureBlendMode(texture, c.SDL_BLENDMODE_BLEND);
-        _ = c.SDL_SetTextureAlphaMod(texture, alpha);
-        const dest_rect = c.SDL_FRect{
-            .x = @floatFromInt(x),
-            .y = @floatFromInt(y),
-            .w = text_width_f,
-            .h = text_height_f,
-        };
-
-        _ = c.SDL_RenderTexture(renderer, texture, null, &dest_rect);
+        var line_y = y;
+        for (self.lines[0..self.line_count]) |line_opt| {
+            const line = line_opt orelse continue;
+            _ = c.SDL_SetTextureAlphaMod(line.tex, alpha);
+            _ = c.SDL_RenderTexture(renderer, line.tex, null, &c.SDL_FRect{
+                .x = @floatFromInt(x),
+                .y = @floatFromInt(line_y),
+                .w = @floatFromInt(line.w),
+                .h = @floatFromInt(line.h),
+            });
+            line_y += line.h;
+        }
     }
 
-    fn ensureTexture(self: *ToastComponent, renderer: *c.SDL_Renderer, cache: *font_cache.FontCache, theme: *const @import("../../colors.zig").Theme) !void {
+    fn destroyLines(self: *ToastComponent) void {
+        for (&self.lines) |*line| {
+            if (line.*) |rendered| c.SDL_DestroyTexture(rendered.tex);
+            line.* = null;
+        }
+        self.line_count = 0;
+    }
+
+    /// Lays the message out as lines no wider than the window, one texture
+    /// per line. The message is external text, so it goes through the
+    /// emoji-aware renderer.
+    fn ensureLines(
+        self: *ToastComponent,
+        renderer: *c.SDL_Renderer,
+        cache: *font_cache.FontCache,
+        theme: *const @import("../../colors.zig").Theme,
+        window_w: c_int,
+    ) !void {
         if (!self.active) return;
-        if (!self.dirty and self.texture != null) return;
+        if (!self.dirty and self.line_count > 0) return;
 
         const fonts = try cache.get(notification_font_size);
-        const toast_font = fonts.regular;
+        const line_fonts = text_render.LineFonts{ .text = fonts.regular, .emoji = fonts.emoji };
         const fg = theme.foreground;
         const fg_color = c.SDL_Color{ .r = fg.r, .g = fg.g, .b = fg.b, .a = 255 };
+        const max_width = @max(1, window_w - 2 * (window_margin + box_padding));
+        const blank_height = c.TTF_GetFontHeight(fonts.regular);
 
-        var lines: [max_toast_lines][]const u8 = undefined;
-        var line_count: usize = 0;
-        var line_start: usize = 0;
-        for (0..self.message_len) |i| {
-            if (self.message[i] == '\n') {
-                if (line_count < lines.len) {
-                    lines[line_count] = self.message[line_start..i];
-                    line_count += 1;
-                }
-                line_start = i + 1;
-            }
-        }
-        if (line_start < self.message_len and line_count < lines.len) {
-            lines[line_count] = self.message[line_start..self.message_len];
-            line_count += 1;
-        }
-
-        var max_width: c_int = 0;
-        var line_surfaces: [max_toast_lines]?*c.SDL_Surface = [_]?*c.SDL_Surface{null} ** max_toast_lines;
-        var line_heights: [max_toast_lines]c_int = undefined;
-        defer {
-            for (line_surfaces[0..line_count]) |surf_opt| {
-                if (surf_opt) |surf| {
-                    c.SDL_DestroySurface(surf);
-                }
-            }
-        }
-
-        for (lines[0..line_count], 0..) |line, idx| {
-            var line_buf: [max_line_length]u8 = undefined;
-            @memcpy(line_buf[0..line.len], line);
-            line_buf[line.len] = 0;
-
-            const surface = c.TTF_RenderText_Blended(toast_font, @ptrCast(&line_buf), line.len, fg_color) orelse continue;
-            line_surfaces[idx] = surface;
-            line_heights[idx] = surface.*.h;
-            max_width = @max(max_width, surface.*.w);
-        }
-
-        var total_height: c_int = 0;
-        for (line_heights[0..line_count]) |h| {
-            total_height += h;
-        }
-        const composite_surface = c.SDL_CreateSurface(max_width, total_height, c.SDL_PIXELFORMAT_RGBA8888) orelse return error.SurfaceFailed;
-        defer c.SDL_DestroySurface(composite_surface);
-
-        _ = c.SDL_SetSurfaceBlendMode(composite_surface, c.SDL_BLENDMODE_BLEND);
-        _ = c.SDL_FillSurfaceRect(composite_surface, null, 0);
-
-        var y_offset: c_int = 0;
-        for (line_surfaces[0..line_count], 0..) |surf_opt, idx| {
-            if (surf_opt) |line_surface| {
-                const dest_rect = c.SDL_Rect{
-                    .x = 0,
-                    .y = y_offset,
-                    .w = line_surface.*.w,
-                    .h = line_surface.*.h,
-                };
-                _ = c.SDL_BlitSurface(line_surface, null, composite_surface, &dest_rect);
-                y_offset += line_heights[idx];
-            }
-        }
-
-        const texture = c.SDL_CreateTextureFromSurface(renderer, composite_surface) orelse return error.TextureFailed;
-        if (self.texture) |old| {
-            c.SDL_DestroyTexture(old);
-        }
-        self.texture = texture;
+        self.destroyLines();
         self.dirty = false;
+        self.box_w = 0;
+        self.box_h = 0;
 
-        var w: f32 = 0;
-        var h: f32 = 0;
-        _ = c.SDL_GetTextureSize(texture, &w, &h);
-        self.tex_w = @intFromFloat(w);
-        self.tex_h = @intFromFloat(h);
+        const message = self.message[0..self.message_len];
+        const measurer = FontMeasurer{ .font = fonts.regular };
+        var paragraphs = std.mem.splitScalar(u8, message, '\n');
+        while (paragraphs.next()) |paragraph| {
+            var segments: [max_toast_lines]Segment = undefined;
+            const segment_count = wrapLine(measurer, paragraph, max_width, &segments);
+            for (segments[0..segment_count]) |segment| {
+                if (self.line_count == max_toast_lines) return;
+                const text = paragraph[segment.start..segment.end];
+                const rendered: ?text_render.TextTex = if (text.len == 0)
+                    null
+                else
+                    text_render.makeTextTexture(self.allocator, renderer, line_fonts, text, fg_color) catch |err| blk: {
+                        log.warn("failed to render a toast line: {}", .{err});
+                        break :blk null;
+                    };
+                self.lines[self.line_count] = rendered;
+                self.line_count += 1;
+                self.box_w = @max(self.box_w, if (rendered) |line| line.w else 0);
+                self.box_h += if (rendered) |line| line.h else blank_height;
+            }
+        }
     }
 
     fn isVisible(self: *const ToastComponent, now: i64) bool {
@@ -273,4 +304,39 @@ test "expired toast demands one frame to erase its last drawn state" {
 
     component.first_frame.markDrawn();
     try std.testing.expect(!ToastComponent.wantsFrame(&component, &host));
+}
+
+/// Ten pixels per codepoint, so wrapping can be tested without a font.
+const FixedWidthMeasurer = struct {
+    fn fit(_: FixedWidthMeasurer, text: []const u8, max_width: c_int) usize {
+        return utf8_text.prefixLen(text, @intCast(@divFloor(max_width, 10)));
+    }
+};
+
+fn expectWrapped(line: []const u8, max_width: c_int, expected: []const []const u8) !void {
+    var segments: [16]Segment = undefined;
+    const count = wrapLine(FixedWidthMeasurer{}, line, max_width, &segments);
+    try std.testing.expectEqual(expected.len, count);
+    for (expected, segments[0..count]) |want, segment| {
+        try std.testing.expectEqualStrings(want, line[segment.start..segment.end]);
+    }
+}
+
+test "wrapLine breaks at spaces and cuts words that exceed the width" {
+    try expectWrapped("short", 100, &.{"short"});
+    try expectWrapped("", 100, &.{""});
+    try expectWrapped("one two three four", 100, &.{ "one two", "three four" });
+    try expectWrapped("abcdefghijklmnopqrstuvwxyz", 100, &.{ "abcdefghij", "klmnopqrst", "uvwxyz" });
+    // A space right at the limit is the break; spaces around it are dropped.
+    try expectWrapped("abcdefghij   klm", 100, &.{ "abcdefghij", "klm" });
+}
+
+test "wrapLine never splits a UTF-8 sequence and bounds the segment count" {
+    try expectWrapped("caf\u{e9}s caf\u{e9}s caf\u{e9}s", 60, &.{ "caf\u{e9}s", "caf\u{e9}s", "caf\u{e9}s" });
+    try expectWrapped("\u{1f600}\u{1f600}\u{1f600}\u{1f600}", 20, &.{ "\u{1f600}\u{1f600}", "\u{1f600}\u{1f600}" });
+
+    var segments: [2]Segment = undefined;
+    try std.testing.expectEqual(@as(usize, 2), wrapLine(FixedWidthMeasurer{}, "a b c d e f g h", 10, &segments));
+    // A window narrower than one character still makes progress.
+    try expectWrapped("abc", 5, &.{ "a", "b", "c" });
 }

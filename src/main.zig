@@ -46,10 +46,12 @@ test {
     _ = @import("app/frame_schedule.zig");
     _ = @import("app/grid_layout.zig");
     _ = @import("app/input_keys.zig");
+    _ = @import("app/key_spec.zig");
     _ = @import("app/layout.zig");
     _ = @import("app/runtime.zig");
     _ = @import("app/terminal_actions.zig");
     _ = @import("app/terminal_history.zig");
+    _ = @import("app/worktree.zig");
     _ = @import("cli_args.zig");
     _ = @import("clock.zig");
     _ = @import("colors.zig");
@@ -97,6 +99,7 @@ test {
     _ = @import("ui/components/search_utils.zig");
     _ = @import("ui/components/selection_agent_overlay.zig");
     _ = @import("ui/components/session_interaction.zig");
+    _ = @import("ui/components/story_overlay.zig");
     _ = @import("ui/components/toast.zig");
     _ = @import("ui/components/worktree_overlay.zig");
     _ = @import("ui/first_frame_guard.zig");

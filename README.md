@@ -38,7 +38,7 @@ Architect solves this with a grid view that keeps all your agents visible, with 
 - **Diff review comments** — click diff lines in the ⌘D overlay to leave inline comments with multiline wrapping, then send them all to a running agent (or start one) with the "Send to agent" button
 - **Selection-to-agent context** — release after selecting terminal text to reveal a narrow robot button anchored just outside the selection; the button follows the selection while scrolling; choose Claude, Codex, or Gemini in a centered modal with highlighted dropdown navigation, review the fully wrapped context in a scrollable field, enter wrapped multiline instructions, cancel if needed, or launch a new agent in the selected terminal's working directory with the selection submitted as its initial prompt without embedding large contexts in the shell command line
 - **Story viewer** — run `architect story <filename>` to open a scrollable overlay that renders PR story files with prose text and diff-colored code blocks
-- **MCP agent control** — run `architect-mcp` from an MCP client or orchestrator to create terminal sessions, list them with each agent's state, type messages into an agent when its turn is over, wait for the agent to finish without polling, and close sessions
+- **MCP control** — run `architect-mcp` from an MCP client or orchestrator to drive the whole app: create, restart, and close terminal sessions, type text and press keys in them (answer prompts, drive TUIs, send Ctrl+C), read their screen and scrollback, wait for an agent's turn to end without polling, move the focus, switch between grid and full view, change the font size, open the diff, reader, and story overlays, show toasts, and quit
 - **Reader mode** (⌘R) — open a centered markdown snapshot of the selected terminal's history (works in full view and grid); close and reopen it to capture newer output. Includes bottom pinning, incremental search (⌘F, Enter/Shift+Enter), markdown tables with inline cell styling (bold/italic/code/links/strikethrough), task checkboxes (emoji), clickable links, shared draggable scrollbar, and left-to-right gradient separators before command prompts (OSC 133 + fallback heuristics)
 
 ### Terminal Essentials
@@ -142,17 +142,30 @@ On first launch, Architect shows a faint in-terminal hint with the core shortcut
 
 ## MCP
 
-`architect-mcp` is a stdio MCP server for local clients and orchestrators. It forwards each tool call to the running Architect app and does not launch Architect by itself.
+`architect-mcp` is a stdio MCP server for local clients and orchestrators. It forwards each tool call to the running Architect app and does not launch Architect by itself. Register it with your MCP client, for example `claude mcp add architect -- architect-mcp`.
 
 | Tool | What it does |
 | --- | --- |
 | `spawn_session` | Create a terminal session in `cwd`, optionally typing a `command` into its shell |
-| `list_sessions` | List sessions with `cwd`, foreground agent, `agent_state`, and `state_seq` |
+| `list_sessions` | List sessions with `cwd`, terminal size, focus, foreground agent, `agent_state`, and `state_seq` |
 | `send_input` | Paste `text` into a session and press Enter; `require_idle` delivers only when the agent finished its turn |
+| `send_keys` | Press keys such as `enter`, `escape`, `down`, `shift+tab`, or `ctrl+c`, encoded for the terminal's keyboard mode |
+| `read_session` | Read the terminal's screen, or its scrollback history, as plain text |
 | `wait_for_session` | Block until a session's `agent_state` is one of `until` (for example `idle`), the session exits, or `timeout_ms` passes |
+| `notify_session` | Report an agent signal (`ready`, `start`, `awaiting_approval`, `done`) for agents without hooks |
+| `clear_session` | Clear the screen and scrollback, like ⌘K |
+| `restart_session` | Start a new shell in the tile of a session whose process exited |
+| `change_directory` | `cd` the session's shell, like the recent-folders picker |
 | `terminate_session` | Close a session like closing its tile |
+| `get_state` | Report the view mode, focused session, grid, window and terminal size, font size, and open overlays |
+| `focus_session` | Move the keyboard focus to a session, optionally switching to full or grid view |
+| `set_view_mode` | Switch between grid view and full view |
+| `set_font_size` | Set the terminal font size |
+| `show_overlay` / `hide_overlay` | Open or close the diff, reader, story, and metrics overlays |
+| `show_toast` | Show a short message to the user |
+| `quit_app` | Quit Architect like a confirmed ⌘Q |
 
-`agent_state` comes from the agent hooks installed with `architect hook claude|codex|gemini`, so install them in agents you want to drive. Tool failures are MCP tool errors with a stable `code` and `message`. See [`docs/ai-integration.md`](docs/ai-integration.md) for the full contracts.
+`agent_state` comes from the agent hooks installed with `architect hook claude|codex|gemini` (or from `notify_session`), so install them in agents you want to drive. Tool failures are MCP tool errors with a stable `code` and `message`. See [`docs/ai-integration.md`](docs/ai-integration.md) for the full contracts.
 
 For release downloads, use:
 ```bash
@@ -186,7 +199,7 @@ Common settings include font family, theme colors, grid font scale, and logging 
 
 ## Documentation
 
-* [`docs/ai-integration.md`](docs/ai-integration.md): set up Claude Code, Codex, and Gemini CLI hooks for status notifications, plus the `architect-mcp` tools for spawning, driving, and closing agent sessions.
+* [`docs/ai-integration.md`](docs/ai-integration.md): set up Claude Code, Codex, and Gemini CLI hooks for status notifications, plus the reference for the `architect-mcp` tools that control sessions and the window.
 * [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): architecture overview and system boundaries.
 * [`docs/configuration.md`](docs/configuration.md): detailed configuration reference for `config.toml` and `persistence.toml`.
 * [`docs/development.md`](docs/development.md): build, test, and release process.

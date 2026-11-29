@@ -235,9 +235,13 @@ pub const DiffOverlayComponent = struct {
 
     pub const ShowResult = enum { opened, not_a_repo, clean };
 
+    /// Opens the overlay on the diff of the repository containing `cwd`. A
+    /// diff that is already open is replaced only once the new one is ready:
+    /// when there is nothing to show, it stays as it was.
     pub fn show(self: *DiffOverlayComponent, cwd: ?[]const u8, now_ms: i64) ShowResult {
-        self.overlay.show(now_ms);
-        return self.loadDiff(cwd);
+        const result = self.loadDiff(cwd);
+        if (result == .opened) self.overlay.show(now_ms);
+        return result;
     }
 
     pub fn hide(self: *DiffOverlayComponent, now_ms: i64) void {
@@ -245,6 +249,10 @@ pub const DiffOverlayComponent = struct {
         self.setCursor(.arrow);
         self.scrollbar_state.hideNow();
         self.overlay.hide(now_ms);
+    }
+
+    pub fn isShown(self: *const DiffOverlayComponent) bool {
+        return self.overlay.isShown();
     }
 
     pub fn toggle(self: *DiffOverlayComponent, cwd: ?[]const u8, now_ms: i64) ShowResult {
@@ -258,25 +266,57 @@ pub const DiffOverlayComponent = struct {
         }
     }
 
-    fn cancelShow(self: *DiffOverlayComponent) void {
-        self.overlay.visible = false;
-        self.overlay.animation_state = .closed;
-    }
+    const GatheredDiff = union(enum) {
+        not_a_repo,
+        clean,
+        /// Text to show in place of a diff; owned.
+        message: []u8,
+        diff: struct { repo_root: []u8, output: []u8 },
+    };
 
     fn loadDiff(self: *DiffOverlayComponent, cwd: ?[]const u8) ShowResult {
-        self.clearContent();
-
-        const dir = cwd orelse {
-            self.cancelShow();
-            return .not_a_repo;
+        const gathered = self.gatherDiff(cwd) catch |err| {
+            log.warn("failed to gather the git diff: {}", .{err});
+            self.replaceWithMessage("Failed to build git diff output.");
+            return .opened;
         };
-
-        self.updateRepoRoot(dir);
-
-        if (self.last_repo_root == null) {
-            self.cancelShow();
-            return .not_a_repo;
+        switch (gathered) {
+            .not_a_repo => return .not_a_repo,
+            .clean => return .clean,
+            .message => |text| {
+                defer self.allocator.free(text);
+                self.replaceWithMessage(text);
+            },
+            .diff => |diff| {
+                self.saveCommentsOfShownDiff();
+                self.clearContent();
+                self.last_repo_root = diff.repo_root;
+                self.raw_output = diff.output;
+                self.parseDiffOutput(diff.output);
+                self.loadCommentsFromFile();
+                self.resolveCommentPositions();
+            },
         }
+        return .opened;
+    }
+
+    fn replaceWithMessage(self: *DiffOverlayComponent, text: []const u8) void {
+        self.saveCommentsOfShownDiff();
+        self.setSingleLine(text);
+    }
+
+    /// Closing a diff saves its review comments; so must replacing it.
+    fn saveCommentsOfShownDiff(self: *DiffOverlayComponent) void {
+        if (self.overlay.isShown()) self.saveCommentsToFile();
+    }
+
+    /// Runs git for the diff of `cwd`'s repository without touching the
+    /// displayed content, so the caller decides whether to replace it.
+    fn gatherDiff(self: *DiffOverlayComponent, cwd: ?[]const u8) !GatheredDiff {
+        const dir = cwd orelse return .not_a_repo;
+        const repo_root = self.detectRepoRoot(dir) orelse return .not_a_repo;
+        var repo_root_owned = true;
+        defer if (repo_root_owned) self.allocator.free(repo_root);
 
         const argv_unstaged = [_][]const u8{
             "git",
@@ -296,93 +336,45 @@ pub const DiffOverlayComponent = struct {
             "--unified=3",
         };
 
-        var combined = std.ArrayList(u8).initCapacity(self.allocator, 1024) catch |err| {
-            log.warn("failed to allocate diff buffer: {}", .{err});
-            self.setSingleLine("Failed to allocate diff buffer.");
-            return .opened;
-        };
+        var combined = try std.ArrayList(u8).initCapacity(self.allocator, 1024);
         defer combined.deinit(self.allocator);
 
-        const unstaged = self.runGitCommand(dir, &argv_unstaged) catch |err| {
-            self.handleGitError(err);
-            return .opened;
-        };
+        const unstaged = self.runGitCommand(dir, &argv_unstaged) catch |err| return self.message(gitErrorText(err));
         defer self.freeGitResult(unstaged);
-        if (self.gitExitErrorText(unstaged)) |err_text| {
-            self.setSingleLine(err_text);
-            return .opened;
-        }
+        if (self.gitExitErrorText(unstaged)) |err_text| return self.message(err_text);
+        try combined.appendSlice(self.allocator, unstaged.stdout);
 
-        if (unstaged.stdout.len > 0) {
-            combined.appendSlice(self.allocator, unstaged.stdout) catch |err| {
-                log.warn("failed to append unstaged diff: {}", .{err});
-                self.setSingleLine("Failed to build git diff output.");
-                return .opened;
-            };
-        }
-
-        const staged = self.runGitCommand(dir, &argv_staged) catch |err| {
-            if (combined.items.len == 0) {
-                self.handleGitError(err);
-                return .opened;
+        if (self.runGitCommand(dir, &argv_staged)) |staged| {
+            defer self.freeGitResult(staged);
+            if (self.gitExitErrorText(staged)) |err_text| {
+                if (combined.items.len == 0) return self.message(err_text);
+                log.warn("staged git diff failed: {s}", .{err_text});
+            } else if (staged.stdout.len > 0) {
+                if (combined.items.len > 0 and combined.items[combined.items.len - 1] != '\n') {
+                    try combined.append(self.allocator, '\n');
+                }
+                if (combined.items.len > 0) try combined.append(self.allocator, '\n');
+                try combined.appendSlice(self.allocator, staged.stdout);
             }
+        } else |err| {
+            if (combined.items.len == 0) return self.message(gitErrorText(err));
             log.warn("failed to run staged git diff: {}", .{err});
-            return .opened;
-        };
-        defer self.freeGitResult(staged);
-        if (self.gitExitErrorText(staged)) |err_text| {
-            if (combined.items.len == 0) {
-                self.setSingleLine(err_text);
-                return .opened;
-            }
-            log.warn("staged git diff failed: {s}", .{err_text});
-        } else if (staged.stdout.len > 0) {
-            if (combined.items.len > 0 and combined.items[combined.items.len - 1] != '\n') {
-                combined.append(self.allocator, '\n') catch |err| {
-                    log.warn("failed to append diff separator: {}", .{err});
-                    self.setSingleLine("Failed to build git diff output.");
-                    return .opened;
-                };
-            }
-            if (combined.items.len > 0) {
-                combined.append(self.allocator, '\n') catch |err| {
-                    log.warn("failed to append diff separator: {}", .{err});
-                    self.setSingleLine("Failed to build git diff output.");
-                    return .opened;
-                };
-            }
-            combined.appendSlice(self.allocator, staged.stdout) catch |err| {
-                log.warn("failed to append staged diff: {}", .{err});
-                self.setSingleLine("Failed to build git diff output.");
-                return .opened;
-            };
         }
 
-        self.appendUntrackedFiles(dir, &combined);
+        self.appendUntrackedFiles(repo_root, &combined);
 
-        if (combined.items.len == 0) {
-            self.cancelShow();
-            return .clean;
-        }
+        if (combined.items.len == 0) return .clean;
 
-        self.raw_output = combined.toOwnedSlice(self.allocator) catch |err| {
-            log.warn("failed to store git diff output: {}", .{err});
-            self.setSingleLine("Failed to build git diff output.");
-            return .opened;
-        };
-        const output = self.raw_output orelse {
-            self.setSingleLine("Failed to build git diff output.");
-            return .opened;
-        };
-        self.parseDiffOutput(output);
-        self.loadCommentsFromFile();
-        self.resolveCommentPositions();
-        return .opened;
+        const output = try combined.toOwnedSlice(self.allocator);
+        repo_root_owned = false;
+        return .{ .diff = .{ .repo_root = repo_root, .output = output } };
     }
 
-    fn appendUntrackedFiles(self: *DiffOverlayComponent, cwd: []const u8, combined: *std.ArrayList(u8)) void {
-        const repo_root = self.last_repo_root orelse cwd;
+    fn message(self: *DiffOverlayComponent, text: []const u8) !GatheredDiff {
+        return .{ .message = try self.allocator.dupe(u8, text) };
+    }
 
+    fn appendUntrackedFiles(self: *DiffOverlayComponent, repo_root: []const u8, combined: *std.ArrayList(u8)) void {
         const argv = [_][]const u8{
             "git",
             "ls-files",
@@ -526,12 +518,8 @@ pub const DiffOverlayComponent = struct {
         return false;
     }
 
-    fn updateRepoRoot(self: *DiffOverlayComponent, cwd: []const u8) void {
-        if (self.last_repo_root) |root| {
-            self.allocator.free(root);
-            self.last_repo_root = null;
-        }
-
+    /// The top-level directory of the repository containing `cwd`; owned.
+    fn detectRepoRoot(self: *DiffOverlayComponent, cwd: []const u8) ?[]u8 {
         const argv = [_][]const u8{
             "git",
             "rev-parse",
@@ -540,22 +528,19 @@ pub const DiffOverlayComponent = struct {
 
         const result = self.runGitCommand(cwd, &argv) catch |err| {
             log.warn("failed to run git rev-parse: {}", .{err});
-            return;
+            return null;
         };
         defer self.freeGitResult(result);
 
-        if (self.gitExitErrorText(result) != null) {
-            return;
-        }
+        if (self.gitExitErrorText(result) != null) return null;
 
         const trimmed = std.mem.trim(u8, result.stdout, " \r\n\t");
-        if (trimmed.len == 0) return;
+        if (trimmed.len == 0) return null;
 
-        const repo_root = self.allocator.dupe(u8, trimmed) catch |err| {
+        return self.allocator.dupe(u8, trimmed) catch |err| {
             log.warn("failed to cache repo root: {}", .{err});
-            return;
+            return null;
         };
-        self.last_repo_root = repo_root;
     }
 
     fn runGitCommand(self: *DiffOverlayComponent, cwd: []const u8, argv: []const []const u8) !GitResult {
@@ -579,12 +564,12 @@ pub const DiffOverlayComponent = struct {
         };
     }
 
-    fn handleGitError(self: *DiffOverlayComponent, err: anyerror) void {
-        switch (err) {
-            error.OutputTooLarge => self.setSingleLine("Git diff output too large to display."),
-            error.OutputAllocFailed => self.setSingleLine("Failed to allocate diff buffer."),
-            else => self.setSingleLine("Failed to run git diff."),
-        }
+    fn gitErrorText(err: anyerror) []const u8 {
+        return switch (err) {
+            error.OutputTooLarge => "Git diff output too large to display.",
+            error.OutputAllocFailed => "Failed to allocate diff buffer.",
+            else => "Failed to run git diff.",
+        };
     }
 
     fn gitExitErrorText(_: *DiffOverlayComponent, result: GitResult) ?[]const u8 {
@@ -3765,4 +3750,74 @@ test "diff overlay builds line textures only for rows it draws" {
     DiffOverlayComponent.renderFn(component, &host, renderer, &assets);
     try std.testing.expect(component.lineBuilt(row_count - 1));
     try std.testing.expect(component.builtLineCount() < 200);
+}
+
+fn initTestRepo(allocator: std.mem.Allocator, dir: []const u8) !void {
+    const result = try proc.run(allocator, std.testing.io, .{ .argv = &.{ "git", "init", "--quiet" }, .cwd = dir });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    try std.testing.expectEqual(proc.Term{ .exited = 0 }, result.term);
+}
+
+fn deinitTestOverlay(component: *DiffOverlayComponent) void {
+    component.clearContent();
+    component.agent_dropdown.deinit();
+    component.display_rows.deinit(component.allocator);
+}
+
+test "a diff that cannot be shown leaves the open diff untouched" {
+    const allocator = std.testing.allocator;
+    var dirty = std.testing.tmpDir(.{});
+    defer dirty.cleanup();
+    var clean = std.testing.tmpDir(.{});
+    defer clean.cleanup();
+    const dirty_path = try dirty.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(dirty_path);
+    const clean_path = try clean.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(clean_path);
+    try initTestRepo(allocator, dirty_path);
+    try initTestRepo(allocator, clean_path);
+    try dirty.dir.writeFile(std.testing.io, .{ .sub_path = "new.txt", .data = "hello\n" });
+
+    var component = DiffOverlayComponent{
+        .allocator = allocator,
+        .io = std.testing.io,
+        .agent_dropdown = dropdown_menu.DropdownMenu.init(allocator),
+    };
+    defer deinitTestOverlay(&component);
+
+    try std.testing.expectEqual(DiffOverlayComponent.ShowResult.opened, component.show(dirty_path, 0));
+    try std.testing.expect(component.isShown());
+    const shown_rows = component.display_rows.items.len;
+    try std.testing.expect(shown_rows > 0);
+    try std.testing.expect(component.files.items.len == 1);
+
+    try std.testing.expectEqual(DiffOverlayComponent.ShowResult.clean, component.show(clean_path, 10));
+    try std.testing.expectEqual(DiffOverlayComponent.ShowResult.not_a_repo, component.show(null, 10));
+
+    try std.testing.expect(component.isShown());
+    try std.testing.expectEqual(shown_rows, component.display_rows.items.len);
+    try std.testing.expect(component.files.items.len == 1);
+    try std.testing.expectEqualStrings(dirty_path, component.last_repo_root.?);
+}
+
+test "a diff that cannot be shown does not open a closed overlay" {
+    const allocator = std.testing.allocator;
+    var clean = std.testing.tmpDir(.{});
+    defer clean.cleanup();
+    const clean_path = try clean.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(clean_path);
+    try initTestRepo(allocator, clean_path);
+
+    var component = DiffOverlayComponent{
+        .allocator = allocator,
+        .io = std.testing.io,
+        .agent_dropdown = dropdown_menu.DropdownMenu.init(allocator),
+    };
+    defer deinitTestOverlay(&component);
+
+    try std.testing.expectEqual(DiffOverlayComponent.ShowResult.clean, component.show(clean_path, 0));
+    try std.testing.expect(!component.isShown());
+    try std.testing.expectEqual(DiffOverlayComponent.ShowResult.not_a_repo, component.show(null, 0));
+    try std.testing.expect(!component.isShown());
 }

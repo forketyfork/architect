@@ -15,6 +15,7 @@ const env = @import("../env.zig");
 const posix_util = @import("../posix_util.zig");
 const wake_pipe = @import("../wake_pipe.zig");
 pub const agent_state = @import("agent_state.zig");
+pub const key_spec = @import("key_spec.zig");
 
 const log = std.log.scoped(.control);
 
@@ -28,6 +29,16 @@ const max_cwd_bytes: usize = 4096;
 /// newline Architect appends.
 pub const max_command_bytes: usize = 1023;
 const max_display_name_bytes: usize = 512;
+pub const max_keys_per_request: usize = 64;
+/// The toast keeps one NUL-terminated line of this size.
+pub const max_toast_bytes: usize = 255;
+pub const max_read_lines: u32 = 10_000;
+/// Terminal text returned by one `read_session`. A reply is one JSON line of
+/// at most `max_message_bytes`, and JSON escapes a control character into six
+/// bytes, so the raw text is capped well below that.
+pub const max_read_text_bytes: usize = 64 * 1024;
+pub const min_font_size: u16 = 8;
+pub const max_font_size: u16 = 96;
 pub const default_wait_timeout_ms: u32 = 30_000;
 pub const max_wait_timeout_ms: u32 = 600_000;
 pub const max_parked_waits: usize = 64;
@@ -49,6 +60,11 @@ pub const ErrorCode = enum {
     input_not_ready,
     input_failed,
     too_many_waiters,
+    session_not_exited,
+    unsupported_key,
+    view_unavailable,
+    overlay_unavailable,
+    processes_running,
     internal_error,
 
     pub fn jsonString(self: ErrorCode) []const u8 {
@@ -67,6 +83,20 @@ pub const Op = enum {
     send_input,
     wait_for_session,
     terminate_session,
+    get_state,
+    read_session,
+    send_keys,
+    clear_session,
+    restart_session,
+    change_directory,
+    notify_session,
+    focus_session,
+    set_view_mode,
+    set_font_size,
+    show_overlay,
+    hide_overlay,
+    show_toast,
+    quit_app,
 
     pub fn fromString(value: []const u8) ?Op {
         return std.meta.stringToEnum(Op, value);
@@ -150,9 +180,125 @@ pub const WaitRequest = struct {
     timeout_ms: u32 = default_wait_timeout_ms,
 };
 
-pub const TerminateRequest = struct {
+/// A request that names one session and carries nothing else.
+pub const SessionRequest = struct {
     instance_id: InstanceId,
     session_id: usize,
+};
+
+pub const TerminateRequest = SessionRequest;
+
+pub const StateRequest = struct {
+    instance_id: ?InstanceId = null,
+};
+
+pub const ReadScope = enum {
+    /// The active screen: the rows the running program draws on.
+    screen,
+    /// The scrollback followed by the active screen.
+    history,
+};
+
+pub const ReadRequest = struct {
+    instance_id: InstanceId,
+    session_id: usize,
+    scope: ReadScope = .screen,
+    /// Keep only this many trailing lines.
+    max_lines: ?u32 = null,
+};
+
+pub const SendKeysRequest = struct {
+    instance_id: InstanceId,
+    session_id: usize,
+    keys: []const key_spec.Chord,
+
+    pub fn deinit(self: *SendKeysRequest, allocator: std.mem.Allocator) void {
+        allocator.free(self.keys);
+        self.* = undefined;
+    }
+};
+
+pub const ChangeDirectoryRequest = struct {
+    instance_id: InstanceId,
+    session_id: usize,
+    path: []const u8,
+
+    pub fn deinit(self: *ChangeDirectoryRequest, allocator: std.mem.Allocator) void {
+        allocator.free(self.path);
+        self.* = undefined;
+    }
+};
+
+pub const NotifyRequest = struct {
+    instance_id: InstanceId,
+    session_id: usize,
+    signal: agent_state.HookSignal,
+};
+
+/// The two settled view modes. The app also has transitional modes while an
+/// animation runs; control requests only ever name and report these two.
+pub const ViewMode = enum {
+    grid,
+    full,
+};
+
+pub const FocusRequest = struct {
+    instance_id: InstanceId,
+    session_id: usize,
+    view: ?ViewMode = null,
+};
+
+pub const ViewModeRequest = struct {
+    instance_id: InstanceId,
+    mode: ViewMode,
+};
+
+pub const FontSizeRequest = struct {
+    instance_id: InstanceId,
+    size: u16,
+};
+
+pub const Overlay = enum {
+    diff,
+    reader,
+    story,
+    metrics,
+};
+
+pub const ShowOverlayRequest = struct {
+    instance_id: InstanceId,
+    overlay: Overlay,
+    /// The session whose directory (diff) or history (reader) is shown;
+    /// defaults to the focused session.
+    session_id: ?usize = null,
+    /// The story file; required for and only valid with the story overlay.
+    path: ?[]const u8 = null,
+
+    pub fn deinit(self: *ShowOverlayRequest, allocator: std.mem.Allocator) void {
+        if (self.path) |path| allocator.free(path);
+        self.* = undefined;
+    }
+};
+
+pub const HideOverlayRequest = struct {
+    instance_id: InstanceId,
+    /// Null hides every overlay.
+    overlay: ?Overlay = null,
+};
+
+pub const ToastRequest = struct {
+    instance_id: ?InstanceId = null,
+    message: []const u8,
+
+    pub fn deinit(self: *ToastRequest, allocator: std.mem.Allocator) void {
+        allocator.free(self.message);
+        self.* = undefined;
+    }
+};
+
+pub const QuitRequest = struct {
+    instance_id: InstanceId,
+    force: bool = false,
 };
 
 pub const Request = union(Op) {
@@ -161,25 +307,54 @@ pub const Request = union(Op) {
     send_input: SendInputRequest,
     wait_for_session: WaitRequest,
     terminate_session: TerminateRequest,
+    get_state: StateRequest,
+    read_session: ReadRequest,
+    send_keys: SendKeysRequest,
+    clear_session: SessionRequest,
+    restart_session: SessionRequest,
+    change_directory: ChangeDirectoryRequest,
+    notify_session: NotifyRequest,
+    focus_session: FocusRequest,
+    set_view_mode: ViewModeRequest,
+    set_font_size: FontSizeRequest,
+    show_overlay: ShowOverlayRequest,
+    hide_overlay: HideOverlayRequest,
+    show_toast: ToastRequest,
+    quit_app: QuitRequest,
 
     pub fn deinit(self: *Request, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .spawn_session => |*spawn| spawn.deinit(allocator),
             .send_input => |*send| send.deinit(allocator),
-            .list_sessions, .wait_for_session, .terminate_session => {},
+            .send_keys => |*send| send.deinit(allocator),
+            .change_directory => |*change| change.deinit(allocator),
+            .show_overlay => |*show| show.deinit(allocator),
+            .show_toast => |*toast| toast.deinit(allocator),
+            .list_sessions,
+            .wait_for_session,
+            .terminate_session,
+            .get_state,
+            .read_session,
+            .clear_session,
+            .restart_session,
+            .notify_session,
+            .focus_session,
+            .set_view_mode,
+            .set_font_size,
+            .hide_overlay,
+            .quit_app,
+            => {},
         }
         self.* = undefined;
     }
 
-    /// The instance the request is addressed to, if it names one. Session
-    /// operations always do; spawn and list may leave it to the newest app.
+    /// The instance the request is addressed to, if it names one. Operations
+    /// on a session or on the app's view always do; spawning, listing,
+    /// reading the app state, and showing a toast may leave it to the newest
+    /// app.
     pub fn targetInstance(self: *const Request) ?InstanceId {
         return switch (self.*) {
-            .spawn_session => |spawn| spawn.instance_id,
-            .list_sessions => |list| list.instance_id,
-            .send_input => |send| send.instance_id,
-            .wait_for_session => |wait| wait.instance_id,
-            .terminate_session => |terminate| terminate.instance_id,
+            inline else => |request| request.instance_id,
         };
     }
 };
@@ -198,6 +373,13 @@ pub const SessionInfo = struct {
     foreground_agent: ?[]const u8,
     agent_state: agent_state.AgentState,
     state_seq: u64,
+    /// The session the keyboard goes to: the selected tile in grid view, the
+    /// displayed terminal in full view.
+    focused: bool = false,
+    /// A program other than the shell owns the terminal.
+    has_foreground_process: bool = false,
+    cols: u16 = 0,
+    rows: u16 = 0,
 };
 
 pub const ListResult = struct {
@@ -218,6 +400,142 @@ pub const TerminateResult = struct {
     status: []const u8 = "terminated",
     instance_id: []const u8,
     session_id: usize,
+};
+
+pub const Size = struct {
+    cols: usize,
+    rows: usize,
+};
+
+pub const PixelSize = struct {
+    width: i32,
+    height: i32,
+};
+
+pub const OverlayState = struct {
+    diff: bool,
+    reader: bool,
+    story: bool,
+    metrics: bool,
+};
+
+pub const StateResult = struct {
+    status: []const u8 = "ok",
+    instance_id: []const u8,
+    version: []const u8,
+    view_mode: ViewMode,
+    /// A view animation is running; `view_mode` is the mode it ends in.
+    transitioning: bool,
+    focused_session_id: ?usize,
+    focused_slot: usize,
+    session_count: usize,
+    grid: Size,
+    /// The render target, in pixels.
+    window: PixelSize,
+    /// The size of a terminal shown in full view, in cells.
+    terminal: Size,
+    font_size: i32,
+    overlays: OverlayState,
+};
+
+pub const Cursor = struct {
+    row: usize,
+    col: usize,
+};
+
+pub const ReadResult = struct {
+    status: []const u8 = "ok",
+    instance_id: []const u8,
+    session_id: usize,
+    scope: ReadScope,
+    text: []const u8,
+    /// Leading lines were dropped to honor `max_lines` or the size limit.
+    truncated: bool,
+    cols: u16,
+    rows: u16,
+    /// Zero-based position within the active screen.
+    cursor: Cursor,
+    alternate_screen: bool,
+    has_foreground_process: bool,
+    agent_state: agent_state.AgentState,
+    state_seq: u64,
+};
+
+pub const SendKeysResult = struct {
+    status: []const u8 = "sent",
+    instance_id: []const u8,
+    session_id: usize,
+    keys_sent: usize,
+};
+
+pub const ClearResult = struct {
+    status: []const u8 = "cleared",
+    instance_id: []const u8,
+    session_id: usize,
+};
+
+pub const RestartResult = struct {
+    status: []const u8 = "restarted",
+    instance_id: []const u8,
+    /// The restarted terminal is a new session with a new id.
+    session_id: usize,
+    previous_session_id: usize,
+    slot_index: usize,
+};
+
+pub const ChangeDirectoryResult = struct {
+    status: []const u8 = "changed",
+    instance_id: []const u8,
+    session_id: usize,
+    path: []const u8,
+};
+
+pub const NotifyResult = struct {
+    status: []const u8 = "ok",
+    instance_id: []const u8,
+    session_id: usize,
+    /// False when the agent state ignored the signal.
+    applied: bool,
+    agent_state: agent_state.AgentState,
+    state_seq: u64,
+};
+
+pub const FocusResult = struct {
+    status: []const u8 = "focused",
+    instance_id: []const u8,
+    session_id: usize,
+    slot_index: usize,
+    view_mode: ViewMode,
+};
+
+pub const ViewModeResult = struct {
+    status: []const u8 = "ok",
+    instance_id: []const u8,
+    view_mode: ViewMode,
+    focused_session_id: ?usize,
+};
+
+pub const FontSizeResult = struct {
+    status: []const u8 = "ok",
+    instance_id: []const u8,
+    font_size: i32,
+    terminal: Size,
+};
+
+pub const OverlayResult = struct {
+    status: []const u8,
+    instance_id: []const u8,
+    overlays: OverlayState,
+};
+
+pub const ToastResult = struct {
+    status: []const u8 = "shown",
+    instance_id: []const u8,
+};
+
+pub const QuitResult = struct {
+    status: []const u8 = "quitting",
+    instance_id: []const u8,
 };
 
 pub const WaitStatus = enum {
@@ -368,6 +686,26 @@ pub const ParseError = error{
     InvalidUntil,
     InvalidAfterSeq,
     InvalidTimeout,
+    InvalidScope,
+    InvalidMaxLines,
+    MissingKeys,
+    InvalidKeys,
+    MissingPath,
+    InvalidPath,
+    RelativeStoryPath,
+    MissingSignal,
+    InvalidSignal,
+    InvalidView,
+    MissingMode,
+    InvalidMode,
+    MissingSize,
+    InvalidSize,
+    MissingOverlay,
+    InvalidOverlay,
+    InvalidOverlayTarget,
+    MissingMessage,
+    InvalidMessage,
+    InvalidForce,
     UnknownField,
     OutOfMemory,
 };
@@ -394,6 +732,26 @@ pub fn parseErrorMessage(err: ParseError) []const u8 {
         error.InvalidUntil => "until must be a non-empty array of agent states (unknown, working, awaiting_approval, idle, exited)",
         error.InvalidAfterSeq => "after_seq must be a non-negative integer",
         error.InvalidTimeout => "timeout_ms must be an integer from 0 to 600000",
+        error.InvalidScope => "scope must be \"screen\" or \"history\"",
+        error.InvalidMaxLines => "max_lines must be an integer from 1 to 10000",
+        error.MissingKeys => "keys is required",
+        error.InvalidKeys => "keys must be an array of 1 to 64 key chords such as \"enter\", \"escape\", \"up\", \"f5\", \"y\", \"ctrl+c\", or \"shift+tab\"",
+        error.MissingPath => "path is required",
+        error.InvalidPath => "path must be a non-empty string without NUL bytes and at most 4096 bytes",
+        error.RelativeStoryPath => "path must be an absolute file path",
+        error.MissingSignal => "signal is required",
+        error.InvalidSignal => "signal must be one of ready, start, awaiting_approval, done",
+        error.InvalidView => "view must be \"grid\" or \"full\"",
+        error.MissingMode => "mode is required",
+        error.InvalidMode => "mode must be \"grid\" or \"full\"",
+        error.MissingSize => "size is required",
+        error.InvalidSize => "size must be an integer from 8 to 96",
+        error.MissingOverlay => "overlay is required",
+        error.InvalidOverlay => "overlay must be one of diff, reader, story, metrics",
+        error.InvalidOverlayTarget => "session_id applies to the diff and reader overlays, and path is required for and only applies to the story overlay",
+        error.MissingMessage => "message is required",
+        error.InvalidMessage => "message must be a non-empty single-line string of at most 255 bytes",
+        error.InvalidForce => "force must be a boolean",
         error.UnknownField => "arguments contain an unsupported field",
         error.OutOfMemory => "out of memory while parsing the request",
     };
@@ -435,8 +793,210 @@ pub fn parseArguments(allocator: std.mem.Allocator, op: Op, arguments: ?std.json
         .list_sessions => .{ .list_sessions = try parseListArguments(object) },
         .send_input => .{ .send_input = try parseSendInputArguments(allocator, object) },
         .wait_for_session => .{ .wait_for_session = try parseWaitArguments(object) },
-        .terminate_session => .{ .terminate_session = try parseTerminateArguments(object) },
+        .terminate_session => .{ .terminate_session = try parseSessionArguments(object) },
+        .get_state => .{ .get_state = try parseStateArguments(object) },
+        .read_session => .{ .read_session = try parseReadArguments(object) },
+        .send_keys => .{ .send_keys = try parseSendKeysArguments(allocator, object) },
+        .clear_session => .{ .clear_session = try parseSessionArguments(object) },
+        .restart_session => .{ .restart_session = try parseSessionArguments(object) },
+        .change_directory => .{ .change_directory = try parseChangeDirectoryArguments(allocator, object) },
+        .notify_session => .{ .notify_session = try parseNotifyArguments(object) },
+        .focus_session => .{ .focus_session = try parseFocusArguments(object) },
+        .set_view_mode => .{ .set_view_mode = try parseViewModeArguments(object) },
+        .set_font_size => .{ .set_font_size = try parseFontSizeArguments(object) },
+        .show_overlay => .{ .show_overlay = try parseShowOverlayArguments(allocator, object) },
+        .hide_overlay => .{ .hide_overlay = try parseHideOverlayArguments(object) },
+        .show_toast => .{ .show_toast = try parseToastArguments(allocator, object) },
+        .quit_app => .{ .quit_app = try parseQuitArguments(object) },
     };
+}
+
+/// Field access for a closed argument object: a field outside `allowed` is
+/// an error, never ignored.
+const Arguments = struct {
+    map: ?std.json.ObjectMap,
+
+    fn init(object: ?std.json.ObjectMap, allowed: []const []const u8) ParseError!Arguments {
+        if (object) |map| {
+            var iter = map.iterator();
+            while (iter.next()) |entry| {
+                for (allowed) |name| {
+                    if (std.mem.eql(u8, entry.key_ptr.*, name)) break;
+                } else return error.UnknownField;
+            }
+        }
+        return .{ .map = object };
+    }
+
+    fn get(self: Arguments, name: []const u8) ?std.json.Value {
+        const map = self.map orelse return null;
+        return map.get(name);
+    }
+
+    /// An optional field; an explicit JSON null counts as absent.
+    fn optional(self: Arguments, name: []const u8) ?std.json.Value {
+        const value = self.get(name) orelse return null;
+        return if (value == .null) null else value;
+    }
+
+    fn instanceId(self: Arguments) ParseError!InstanceId {
+        return parseInstanceId(self.get("instance_id") orelse return error.MissingInstanceId);
+    }
+
+    fn optionalInstanceId(self: Arguments) ParseError!?InstanceId {
+        return try parseInstanceId(self.get("instance_id") orelse return null);
+    }
+
+    fn sessionId(self: Arguments) ParseError!usize {
+        return parseSessionId(self.get("session_id") orelse return error.MissingSessionId);
+    }
+};
+
+fn parseSessionArguments(object: ?std.json.ObjectMap) ParseError!SessionRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "session_id" });
+    return .{
+        .instance_id = try args.instanceId(),
+        .session_id = try args.sessionId(),
+    };
+}
+
+fn parseStateArguments(object: ?std.json.ObjectMap) ParseError!StateRequest {
+    const args = try Arguments.init(object, &.{"instance_id"});
+    return .{ .instance_id = try args.optionalInstanceId() };
+}
+
+fn parseReadArguments(object: ?std.json.ObjectMap) ParseError!ReadRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "session_id", "scope", "max_lines" });
+    var request = ReadRequest{
+        .instance_id = try args.instanceId(),
+        .session_id = try args.sessionId(),
+    };
+    if (args.optional("scope")) |value| request.scope = try parseEnumField(ReadScope, value, error.InvalidScope);
+    if (args.optional("max_lines")) |value| {
+        if (value != .integer or value.integer < 1 or value.integer > max_read_lines) return error.InvalidMaxLines;
+        request.max_lines = @intCast(value.integer);
+    }
+    return request;
+}
+
+fn parseSendKeysArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap) ParseError!SendKeysRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "session_id", "keys" });
+    const instance_id = try args.instanceId();
+    const session_id = try args.sessionId();
+
+    const keys_value = args.get("keys") orelse return error.MissingKeys;
+    if (keys_value != .array) return error.InvalidKeys;
+    const items = keys_value.array.items;
+    if (items.len == 0 or items.len > max_keys_per_request) return error.InvalidKeys;
+
+    const keys = try allocator.alloc(key_spec.Chord, items.len);
+    errdefer allocator.free(keys);
+    for (items, keys) |item, *chord| {
+        if (item != .string) return error.InvalidKeys;
+        chord.* = key_spec.parse(item.string) catch return error.InvalidKeys;
+    }
+    return .{ .instance_id = instance_id, .session_id = session_id, .keys = keys };
+}
+
+fn parseChangeDirectoryArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap) ParseError!ChangeDirectoryRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "session_id", "path" });
+    const instance_id = try args.instanceId();
+    const session_id = try args.sessionId();
+    const path = try duplicateStringField(allocator, args.get("path") orelse return error.MissingPath, max_cwd_bytes, error.InvalidPath);
+    return .{ .instance_id = instance_id, .session_id = session_id, .path = path };
+}
+
+fn parseNotifyArguments(object: ?std.json.ObjectMap) ParseError!NotifyRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "session_id", "signal" });
+    return .{
+        .instance_id = try args.instanceId(),
+        .session_id = try args.sessionId(),
+        .signal = try parseEnumField(agent_state.HookSignal, args.get("signal") orelse return error.MissingSignal, error.InvalidSignal),
+    };
+}
+
+fn parseFocusArguments(object: ?std.json.ObjectMap) ParseError!FocusRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "session_id", "view" });
+    var request = FocusRequest{
+        .instance_id = try args.instanceId(),
+        .session_id = try args.sessionId(),
+    };
+    if (args.optional("view")) |value| request.view = try parseEnumField(ViewMode, value, error.InvalidView);
+    return request;
+}
+
+fn parseViewModeArguments(object: ?std.json.ObjectMap) ParseError!ViewModeRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "mode" });
+    return .{
+        .instance_id = try args.instanceId(),
+        .mode = try parseEnumField(ViewMode, args.get("mode") orelse return error.MissingMode, error.InvalidMode),
+    };
+}
+
+fn parseFontSizeArguments(object: ?std.json.ObjectMap) ParseError!FontSizeRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "size" });
+    const instance_id = try args.instanceId();
+    const size = args.get("size") orelse return error.MissingSize;
+    if (size != .integer or size.integer < min_font_size or size.integer > max_font_size) return error.InvalidSize;
+    return .{ .instance_id = instance_id, .size = @intCast(size.integer) };
+}
+
+fn parseShowOverlayArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap) ParseError!ShowOverlayRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "overlay", "session_id", "path" });
+    const instance_id = try args.instanceId();
+    const overlay = try parseEnumField(Overlay, args.get("overlay") orelse return error.MissingOverlay, error.InvalidOverlay);
+    const session_value = args.optional("session_id");
+    const path_value = args.optional("path");
+
+    const takes_session = overlay == .diff or overlay == .reader;
+    if (session_value != null and !takes_session) return error.InvalidOverlayTarget;
+    if ((path_value != null) != (overlay == .story)) return error.InvalidOverlayTarget;
+
+    const session_id = if (session_value) |value| try parseSessionId(value) else null;
+    const path = if (path_value) |value| try duplicateStringField(allocator, value, max_cwd_bytes, error.InvalidPath) else null;
+    errdefer if (path) |owned| allocator.free(owned);
+    // The story is opened by absolute path; a relative one has no directory to resolve against.
+    if (path) |owned| {
+        if (!std.fs.path.isAbsolute(owned)) return error.RelativeStoryPath;
+    }
+    return .{ .instance_id = instance_id, .overlay = overlay, .session_id = session_id, .path = path };
+}
+
+fn parseHideOverlayArguments(object: ?std.json.ObjectMap) ParseError!HideOverlayRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "overlay" });
+    var request = HideOverlayRequest{ .instance_id = try args.instanceId() };
+    if (args.optional("overlay")) |value| request.overlay = try parseEnumField(Overlay, value, error.InvalidOverlay);
+    return request;
+}
+
+fn parseToastArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap) ParseError!ToastRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "message" });
+    const instance_id = try args.optionalInstanceId();
+    const value = args.get("message") orelse return error.MissingMessage;
+    // A toast is one line of UI text; a control character would render as a
+    // missing glyph.
+    if (value == .string) {
+        for (value.string) |byte| {
+            if (std.ascii.isControl(byte)) return error.InvalidMessage;
+        }
+    }
+    const message = try duplicateStringField(allocator, value, max_toast_bytes, error.InvalidMessage);
+    return .{ .instance_id = instance_id, .message = message };
+}
+
+fn parseQuitArguments(object: ?std.json.ObjectMap) ParseError!QuitRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "force" });
+    var request = QuitRequest{ .instance_id = try args.instanceId() };
+    if (args.optional("force")) |value| {
+        if (value != .bool) return error.InvalidForce;
+        request.force = value.bool;
+    }
+    return request;
+}
+
+fn parseEnumField(comptime T: type, value: std.json.Value, comptime invalid: ParseError) ParseError!T {
+    if (value != .string) return invalid;
+    return std.meta.stringToEnum(T, value.string) orelse invalid;
 }
 
 fn parseSpawnArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap) ParseError!SpawnRequest {
@@ -576,28 +1136,6 @@ fn parseWaitArguments(object: ?std.json.ObjectMap) ParseError!WaitRequest {
             .after_seq = after_seq,
         },
         .timeout_ms = timeout_ms,
-    };
-}
-
-fn parseTerminateArguments(object: ?std.json.ObjectMap) ParseError!TerminateRequest {
-    const map = object orelse return error.MissingSessionId;
-
-    var instance_id: ?InstanceId = null;
-    var session_id: ?usize = null;
-    var iter = map.iterator();
-    while (iter.next()) |entry| {
-        if (std.mem.eql(u8, entry.key_ptr.*, "instance_id")) {
-            instance_id = try parseInstanceId(entry.value_ptr.*);
-        } else if (std.mem.eql(u8, entry.key_ptr.*, "session_id")) {
-            session_id = try parseSessionId(entry.value_ptr.*);
-        } else {
-            return error.UnknownField;
-        }
-    }
-
-    return .{
-        .instance_id = instance_id orelse return error.MissingInstanceId,
-        .session_id = session_id orelse return error.MissingSessionId,
     };
 }
 
@@ -1665,6 +2203,227 @@ test "parseRequest rejects invalid shapes with specific errors" {
             };
         }
     }
+}
+
+test "parseRequest accepts the terminal, view, and app operations and applies defaults" {
+    const allocator = std.testing.allocator;
+
+    var state = try parseRequestText(allocator, "{\"op\":\"get_state\"}");
+    defer state.deinit(allocator);
+    try std.testing.expectEqual(@as(?InstanceId, null), state.targetInstance());
+
+    var read = try parseRequestText(allocator, "{\"op\":\"read_session\",\"arguments\":{\"instance_id\":\"1-ab\",\"session_id\":2}}");
+    defer read.deinit(allocator);
+    try std.testing.expectEqual(ReadScope.screen, read.read_session.scope);
+    try std.testing.expectEqual(@as(?u32, null), read.read_session.max_lines);
+
+    var history = try parseRequestText(allocator, "{\"op\":\"read_session\",\"arguments\":{\"instance_id\":\"1-ab\",\"session_id\":2,\"scope\":\"history\",\"max_lines\":50}}");
+    defer history.deinit(allocator);
+    try std.testing.expectEqual(ReadScope.history, history.read_session.scope);
+    try std.testing.expectEqual(@as(?u32, 50), history.read_session.max_lines);
+
+    var keys = try parseRequestText(allocator, "{\"op\":\"send_keys\",\"arguments\":{\"instance_id\":\"1-ab\",\"session_id\":2,\"keys\":[\"down\",\"ctrl+c\",\"y\"]}}");
+    defer keys.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), keys.send_keys.keys.len);
+    try std.testing.expectEqual(key_spec.Chord{ .key = .{ .named = .down } }, keys.send_keys.keys[0]);
+    try std.testing.expectEqual(key_spec.Chord{ .key = .{ .char = 'c' }, .ctrl = true }, keys.send_keys.keys[1]);
+    try std.testing.expectEqual(key_spec.Chord{ .key = .{ .char = 'y' } }, keys.send_keys.keys[2]);
+
+    for ([_]Op{ .clear_session, .restart_session, .terminate_session }) |op| {
+        const text = try std.fmt.allocPrint(allocator, "{{\"op\":\"{s}\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":6}}}}", .{@tagName(op)});
+        defer allocator.free(text);
+        var request = try parseRequestText(allocator, text);
+        defer request.deinit(allocator);
+        try std.testing.expectEqual(op, std.meta.activeTag(request));
+        try std.testing.expectEqualStrings("1-ab", request.targetInstance().?.slice());
+    }
+
+    var change = try parseRequestText(allocator, "{\"op\":\"change_directory\",\"arguments\":{\"instance_id\":\"1-ab\",\"session_id\":2,\"path\":\"/tmp/a b\"}}");
+    defer change.deinit(allocator);
+    try std.testing.expectEqualStrings("/tmp/a b", change.change_directory.path);
+
+    var note = try parseRequestText(allocator, "{\"op\":\"notify_session\",\"arguments\":{\"instance_id\":\"1-ab\",\"session_id\":2,\"signal\":\"awaiting_approval\"}}");
+    defer note.deinit(allocator);
+    try std.testing.expectEqual(agent_state.HookSignal.awaiting_approval, note.notify_session.signal);
+
+    var focus = try parseRequestText(allocator, "{\"op\":\"focus_session\",\"arguments\":{\"instance_id\":\"1-ab\",\"session_id\":2}}");
+    defer focus.deinit(allocator);
+    try std.testing.expectEqual(@as(?ViewMode, null), focus.focus_session.view);
+
+    var focus_full = try parseRequestText(allocator, "{\"op\":\"focus_session\",\"arguments\":{\"instance_id\":\"1-ab\",\"session_id\":2,\"view\":\"full\"}}");
+    defer focus_full.deinit(allocator);
+    try std.testing.expectEqual(@as(?ViewMode, .full), focus_full.focus_session.view);
+
+    var view = try parseRequestText(allocator, "{\"op\":\"set_view_mode\",\"arguments\":{\"instance_id\":\"1-ab\",\"mode\":\"grid\"}}");
+    defer view.deinit(allocator);
+    try std.testing.expectEqual(ViewMode.grid, view.set_view_mode.mode);
+
+    var font = try parseRequestText(allocator, "{\"op\":\"set_font_size\",\"arguments\":{\"instance_id\":\"1-ab\",\"size\":18}}");
+    defer font.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 18), font.set_font_size.size);
+
+    var diff = try parseRequestText(allocator, "{\"op\":\"show_overlay\",\"arguments\":{\"instance_id\":\"1-ab\",\"overlay\":\"diff\",\"session_id\":4}}");
+    defer diff.deinit(allocator);
+    try std.testing.expectEqual(Overlay.diff, diff.show_overlay.overlay);
+    try std.testing.expectEqual(@as(?usize, 4), diff.show_overlay.session_id);
+
+    var reader = try parseRequestText(allocator, "{\"op\":\"show_overlay\",\"arguments\":{\"instance_id\":\"1-ab\",\"overlay\":\"reader\",\"session_id\":null}}");
+    defer reader.deinit(allocator);
+    try std.testing.expectEqual(@as(?usize, null), reader.show_overlay.session_id);
+
+    var story = try parseRequestText(allocator, "{\"op\":\"show_overlay\",\"arguments\":{\"instance_id\":\"1-ab\",\"overlay\":\"story\",\"path\":\"/tmp/story.md\"}}");
+    defer story.deinit(allocator);
+    try std.testing.expectEqualStrings("/tmp/story.md", story.show_overlay.path.?);
+
+    var hide_all = try parseRequestText(allocator, "{\"op\":\"hide_overlay\",\"arguments\":{\"instance_id\":\"1-ab\"}}");
+    defer hide_all.deinit(allocator);
+    try std.testing.expectEqual(@as(?Overlay, null), hide_all.hide_overlay.overlay);
+
+    var hide_one = try parseRequestText(allocator, "{\"op\":\"hide_overlay\",\"arguments\":{\"instance_id\":\"1-ab\",\"overlay\":\"metrics\"}}");
+    defer hide_one.deinit(allocator);
+    try std.testing.expectEqual(@as(?Overlay, .metrics), hide_one.hide_overlay.overlay);
+
+    var toast = try parseRequestText(allocator, "{\"op\":\"show_toast\",\"arguments\":{\"message\":\"Build finished\"}}");
+    defer toast.deinit(allocator);
+    try std.testing.expectEqualStrings("Build finished", toast.show_toast.message);
+    try std.testing.expectEqual(@as(?InstanceId, null), toast.targetInstance());
+
+    var quit = try parseRequestText(allocator, "{\"op\":\"quit_app\",\"arguments\":{\"instance_id\":\"1-ab\"}}");
+    defer quit.deinit(allocator);
+    try std.testing.expect(!quit.quit_app.force);
+
+    var force_quit = try parseRequestText(allocator, "{\"op\":\"quit_app\",\"arguments\":{\"instance_id\":\"1-ab\",\"force\":true}}");
+    defer force_quit.deinit(allocator);
+    try std.testing.expect(force_quit.quit_app.force);
+}
+
+test "parseRequest rejects invalid arguments of the terminal, view, and app operations" {
+    const allocator = std.testing.allocator;
+
+    const Case = struct { op: []const u8, arguments: []const u8, err: ParseError };
+    const cases = [_]Case{
+        .{ .op = "get_state", .arguments = "{\"instance_id\":3}", .err = error.InvalidInstanceId },
+        .{ .op = "get_state", .arguments = "{\"session_id\":1}", .err = error.UnknownField },
+        .{ .op = "read_session", .arguments = "{\"session_id\":1}", .err = error.MissingInstanceId },
+        .{ .op = "read_session", .arguments = "{\"instance_id\":\"1-ab\"}", .err = error.MissingSessionId },
+        .{ .op = "read_session", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"scope\":\"viewport\"}", .err = error.InvalidScope },
+        .{ .op = "read_session", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"max_lines\":0}", .err = error.InvalidMaxLines },
+        .{ .op = "read_session", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"max_lines\":10001}", .err = error.InvalidMaxLines },
+        .{ .op = "read_session", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"max_lines\":\"all\"}", .err = error.InvalidMaxLines },
+        .{ .op = "send_keys", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1}", .err = error.MissingKeys },
+        .{ .op = "send_keys", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[]}", .err = error.InvalidKeys },
+        .{ .op = "send_keys", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":\"enter\"}", .err = error.InvalidKeys },
+        .{ .op = "send_keys", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[\"enter\",7]}", .err = error.InvalidKeys },
+        .{ .op = "send_keys", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[\"enter\",\"hyper+x\"]}", .err = error.InvalidKeys },
+        .{ .op = "clear_session", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"scrollback\":true}", .err = error.UnknownField },
+        .{ .op = "restart_session", .arguments = "{\"instance_id\":\"1-ab\"}", .err = error.MissingSessionId },
+        .{ .op = "change_directory", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1}", .err = error.MissingPath },
+        .{ .op = "change_directory", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"path\":\"\"}", .err = error.InvalidPath },
+        .{ .op = "change_directory", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"path\":\"/a\\u0000b\"}", .err = error.InvalidPath },
+        .{ .op = "notify_session", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1}", .err = error.MissingSignal },
+        .{ .op = "notify_session", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"signal\":\"exited\"}", .err = error.InvalidSignal },
+        .{ .op = "focus_session", .arguments = "{\"instance_id\":\"1-ab\",\"session_id\":1,\"view\":\"split\"}", .err = error.InvalidView },
+        .{ .op = "focus_session", .arguments = "{\"session_id\":1}", .err = error.MissingInstanceId },
+        .{ .op = "set_view_mode", .arguments = "{\"instance_id\":\"1-ab\"}", .err = error.MissingMode },
+        .{ .op = "set_view_mode", .arguments = "{\"mode\":\"grid\"}", .err = error.MissingInstanceId },
+        .{ .op = "set_view_mode", .arguments = "{\"instance_id\":\"1-ab\",\"mode\":\"Full\"}", .err = error.InvalidMode },
+        .{ .op = "set_font_size", .arguments = "{\"instance_id\":\"1-ab\"}", .err = error.MissingSize },
+        .{ .op = "set_font_size", .arguments = "{\"instance_id\":\"1-ab\",\"size\":7}", .err = error.InvalidSize },
+        .{ .op = "set_font_size", .arguments = "{\"instance_id\":\"1-ab\",\"size\":97}", .err = error.InvalidSize },
+        .{ .op = "set_font_size", .arguments = "{\"instance_id\":\"1-ab\",\"size\":12.5}", .err = error.InvalidSize },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\"}", .err = error.MissingOverlay },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"help\"}", .err = error.InvalidOverlay },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"story\"}", .err = error.InvalidOverlayTarget },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"story\",\"path\":\"story.md\"}", .err = error.RelativeStoryPath },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"diff\",\"path\":\"/tmp/x\"}", .err = error.InvalidOverlayTarget },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"story\",\"path\":\"/tmp/x\",\"session_id\":1}", .err = error.InvalidOverlayTarget },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"metrics\",\"session_id\":1}", .err = error.InvalidOverlayTarget },
+        .{ .op = "show_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"reader\",\"session_id\":-1}", .err = error.InvalidSessionId },
+        .{ .op = "hide_overlay", .arguments = "{\"instance_id\":\"1-ab\",\"overlay\":\"all\"}", .err = error.InvalidOverlay },
+        .{ .op = "hide_overlay", .arguments = "{}", .err = error.MissingInstanceId },
+        .{ .op = "show_toast", .arguments = "{}", .err = error.MissingMessage },
+        .{ .op = "show_toast", .arguments = "{\"message\":\"\"}", .err = error.InvalidMessage },
+        .{ .op = "show_toast", .arguments = "{\"message\":\"two\\nlines\"}", .err = error.InvalidMessage },
+        .{ .op = "show_toast", .arguments = "{\"message\":42}", .err = error.InvalidMessage },
+        .{ .op = "quit_app", .arguments = "{}", .err = error.MissingInstanceId },
+        .{ .op = "quit_app", .arguments = "{\"instance_id\":\"1-ab\",\"force\":\"yes\"}", .err = error.InvalidForce },
+    };
+
+    for (cases) |case| {
+        const text = try std.fmt.allocPrint(allocator, "{{\"op\":\"{s}\",\"arguments\":{s}}}", .{ case.op, case.arguments });
+        defer allocator.free(text);
+        if (parseRequestText(allocator, text)) |request| {
+            var owned = request;
+            owned.deinit(allocator);
+            std.debug.print("unexpectedly accepted: {s}\n", .{text});
+            return error.TestUnexpectedResult;
+        } else |err| {
+            std.testing.expectEqual(case.err, err) catch |expect_err| {
+                std.debug.print("wrong error for: {s}\n", .{text});
+                return expect_err;
+            };
+        }
+    }
+}
+
+test "send_keys and show_toast enforce their size limits" {
+    const allocator = std.testing.allocator;
+
+    var keys: std.ArrayList(u8) = .empty;
+    defer keys.deinit(allocator);
+    for (0..max_keys_per_request + 1) |idx| {
+        if (idx > 0) try keys.append(allocator, ',');
+        try keys.appendSlice(allocator, "\"up\"");
+    }
+    const too_many = try std.fmt.allocPrint(allocator, "{{\"op\":\"send_keys\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[{s}]}}}}", .{keys.items});
+    defer allocator.free(too_many);
+    try std.testing.expectError(error.InvalidKeys, parseRequestText(allocator, too_many));
+
+    const fits = try std.fmt.allocPrint(allocator, "{{\"op\":\"send_keys\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[{s}]}}}}", .{keys.items[0 .. keys.items.len - "\"up\",".len]});
+    defer allocator.free(fits);
+    var accepted = try parseRequestText(allocator, fits);
+    defer accepted.deinit(allocator);
+    try std.testing.expectEqual(max_keys_per_request, accepted.send_keys.keys.len);
+
+    const message = try allocator.alloc(u8, max_toast_bytes + 1);
+    defer allocator.free(message);
+    @memset(message, 'x');
+    const long_toast = try std.fmt.allocPrint(allocator, "{{\"op\":\"show_toast\",\"arguments\":{{\"message\":\"{s}\"}}}}", .{message});
+    defer allocator.free(long_toast);
+    try std.testing.expectError(error.InvalidMessage, parseRequestText(allocator, long_toast));
+}
+
+test "a read result with the largest text of control characters fits one reply" {
+    const allocator = std.testing.allocator;
+
+    // Control characters are the worst case for JSON: six bytes each.
+    const text = try allocator.alloc(u8, max_read_text_bytes);
+    defer allocator.free(text);
+    @memset(text, 0x01);
+
+    const reply = try successReply(allocator, ReadResult, .{
+        .instance_id = "1-ab",
+        .session_id = 3,
+        .scope = .history,
+        .text = text,
+        .truncated = true,
+        .cols = 80,
+        .rows = 24,
+        .cursor = .{ .row = 23, .col = 0 },
+        .alternate_screen = false,
+        .has_foreground_process = false,
+        .agent_state = .unknown,
+        .state_seq = 1,
+    });
+    defer allocator.free(reply.success);
+    try std.testing.expect(reply.success.len <= max_message_bytes);
+
+    var parsed = try parseClientReply(allocator, reply.success);
+    defer parsed.deinit();
+    const result = parsed.outcome.success.object;
+    try std.testing.expectEqualStrings("history", result.get("scope").?.string);
+    try std.testing.expectEqual(max_read_text_bytes, result.get("text").?.string.len);
+    try std.testing.expectEqual(@as(i64, 23), result.get("cursor").?.object.get("row").?.integer);
 }
 
 test "spawn_session accepts commands up to the terminal line limit and rejects longer ones" {

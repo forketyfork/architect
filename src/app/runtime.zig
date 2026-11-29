@@ -45,6 +45,7 @@ const dpi = @import("../dpi.zig");
 const metrics_mod = @import("../metrics.zig");
 const open_url = @import("../os/open.zig");
 const terminal_history = @import("terminal_history.zig");
+const build_options = @import("build_options");
 
 const log = std.log.scoped(.runtime);
 extern "c" fn tcgetpgrp(fd: posix.fd_t) posix.pid_t;
@@ -52,8 +53,8 @@ extern "c" fn tcgetpgrp(fd: posix.fd_t) posix.pid_t;
 const initial_window_width = 1200;
 const initial_window_height = 900;
 const default_font_size: c_int = 14;
-const min_font_size: c_int = 8;
-const max_font_size: c_int = 96;
+const min_font_size: c_int = control.min_font_size;
+const max_font_size: c_int = control.max_font_size;
 const font_step: c_int = 1;
 const ui_font_size: c_int = 18;
 const foreground_process_cache_ms: i64 = 150;
@@ -763,18 +764,21 @@ fn planExternalSpawnSlot(
 }
 
 fn validateExternalSpawnCwd(io: std.Io, cwd: []const u8) ?control.Failure {
-    if (!std.fs.path.isAbsolute(cwd)) {
-        return .{
-            .code = .invalid_cwd,
-            .message = "cwd must be an absolute directory",
-        };
+    return validateDirectoryArgument(io, cwd, "cwd must be an absolute directory", "cwd must be an existing directory");
+}
+
+fn validateDirectoryArgument(
+    io: std.Io,
+    path: []const u8,
+    comptime not_absolute: []const u8,
+    comptime not_found: []const u8,
+) ?control.Failure {
+    if (!std.fs.path.isAbsolute(path)) {
+        return .{ .code = .invalid_cwd, .message = not_absolute };
     }
 
-    var dir = std.Io.Dir.openDirAbsolute(io, cwd, .{}) catch {
-        return .{
-            .code = .invalid_cwd,
-            .message = "cwd must be an existing directory",
-        };
+    var dir = std.Io.Dir.openDirAbsolute(io, path, .{}) catch {
+        return .{ .code = .invalid_cwd, .message = not_found };
     };
     dir.close(io);
     return null;
@@ -886,12 +890,14 @@ fn applyStatusNotification(
     anim_state: *const AnimationState,
     note: notify.StatusNotification,
     now: i64,
-) void {
-    const session_idx = findSessionIndexById(sessions, note.session) orelse return;
+) agent_state.HookOutcome {
+    const session_idx = findSessionIndexById(sessions, note.session) orelse return .ignored;
+    var outcome: agent_state.HookOutcome = .accepted;
     if (agent_control.hookSignal(note.state)) |signal| {
-        switch (board.applyHook(io, note.session, signal)) {
+        outcome = board.applyHook(io, note.session, signal);
+        switch (outcome) {
             .accepted, .idle_reminder => {},
-            .ignored => return,
+            .ignored => return outcome,
         }
     }
     interaction.setStatus(session_idx, note.state);
@@ -902,6 +908,7 @@ fn applyStatusNotification(
     const is_focused_full = anim_state.mode == .Full and anim_state.focused_session == session_idx;
     interaction.setAttention(session_idx, if (is_focused_full) false else wants_attention, now);
     std.debug.print("Session {d} (slot {d}) status -> {s}\n", .{ note.session, session_idx, @tagName(note.state) });
+    return outcome;
 }
 
 /// Wakes the control listener so it re-evaluates parked waits.
@@ -962,22 +969,593 @@ fn handleExternalSpawnRequest(
     });
 }
 
+/// App state beyond the session grid that control requests read or change.
+/// Built once per frame next to `SpawnSessionContext`.
+const ControlHost = struct {
+    ui: *ui_mod.UiRoot,
+    diff_overlay: *ui_mod.diff_overlay.DiffOverlayComponent,
+    reader_overlay: *ui_mod.reader_overlay.ReaderOverlayComponent,
+    story_overlay: *ui_mod.story_overlay.StoryOverlayComponent,
+    metrics_overlay: *ui_mod.metrics_overlay.MetricsOverlayComponent,
+    metrics_enabled: bool,
+    window_focused: bool,
+    session_ui_info: []ui_mod.SessionUiInfo,
+    theme: *const colors_mod.Theme,
+    renderer: *c.SDL_Renderer,
+    font_cache: *font_cache_mod.FontCache,
+    metrics: ?*metrics_mod.Metrics,
+    font_size: *c_int,
+    persistence: *config_mod.Persistence,
+    persistence_dirty: *bool,
+    persistence_dirty_since_ms: *i64,
+    /// Set by `quit_app`; the frame loop starts the quit flow after the
+    /// request has been answered.
+    quit_requested: *bool,
+};
+
+fn settledViewMode(mode: app_state.ViewMode) control.ViewMode {
+    return switch (mode) {
+        .Grid, .Collapsing, .GridResizing => .grid,
+        .Full, .Expanding, .PanningLeft, .PanningRight, .PanningUp, .PanningDown => .full,
+    };
+}
+
+fn isViewTransition(mode: app_state.ViewMode) bool {
+    return mode != .Grid and mode != .Full;
+}
+
+/// Ends a running view animation at once. A control request that changes the
+/// view must be answered in the frame that handles it, so it cannot wait for
+/// the animation; it starts from the mode the animation was heading to.
+fn settleViewTransition(context: *const SpawnSessionContext) void {
+    const anim_state = context.anim_state;
+    switch (anim_state.mode) {
+        .Grid, .Full => {},
+        .Expanding, .PanningLeft, .PanningRight, .PanningUp, .PanningDown => anim_state.mode = .Full,
+        .Collapsing => {
+            anim_state.mode = .Grid;
+            if (anim_state.focused_session < context.sessions.len) {
+                context.sessions[anim_state.focused_session].markDirty();
+            }
+        },
+        .GridResizing => {
+            context.grid.cancelResize();
+            anim_state.mode = .Grid;
+            for (context.sessions) |session| session.markDirty();
+        },
+    }
+}
+
+fn gridCellRect(context: *const SpawnSessionContext, slot: usize) Rect {
+    const grid_row: c_int = @intCast(slot / context.grid.cols);
+    const grid_col: c_int = @intCast(slot % context.grid.cols);
+    return .{
+        .x = grid_col * context.cell_width_pixels.*,
+        .y = grid_row * context.cell_height_pixels.*,
+        .w = context.cell_width_pixels.*,
+        .h = context.cell_height_pixels.*,
+    };
+}
+
+/// Moves the keyboard focus to `slot`. In full view this switches the
+/// displayed terminal; in grid view it moves the selection.
+fn focusSlot(context: *const SpawnSessionContext, slot: usize) void {
+    const anim_state = context.anim_state;
+    const interaction = context.session_interaction_component;
+    const previous = anim_state.focused_session;
+    if (previous != slot) {
+        interaction.clearSelection(previous);
+        interaction.clearSelection(slot);
+        anim_state.previous_session = previous;
+        anim_state.focused_session = slot;
+    }
+    if (anim_state.mode == .Full) {
+        // The terminal is on screen now, as when the user switches to it.
+        interaction.setStatus(slot, .running);
+        interaction.setAttention(slot, false, context.now);
+    } else if (previous != slot) {
+        interaction.triggerNavWave(slot, context.now);
+    }
+}
+
+const ViewModeError = error{
+    /// Grid view shows nothing but the one terminal, so the app stays in full view.
+    SingleSession,
+    /// The focused grid slot has no terminal to expand.
+    EmptySlot,
+};
+
+/// Moves between grid and full view the way the keyboard shortcuts do. The
+/// view must be settled (see `settleViewTransition`).
+fn applyViewMode(context: *const SpawnSessionContext, target: control.ViewMode) ViewModeError!void {
+    const anim_state = context.anim_state;
+    const full_rect = Rect{ .x = 0, .y = 0, .w = context.render_width, .h = context.render_height };
+    switch (target) {
+        .full => {
+            if (anim_state.mode == .Full) return;
+            const slot = anim_state.focused_session;
+            if (slot >= context.sessions.len or !context.sessions[slot].spawned) return error.EmptySlot;
+
+            context.session_interaction_component.setStatus(slot, .running);
+            context.session_interaction_component.setAttention(slot, false, context.now);
+            anim_state.start_time = context.now;
+            anim_state.target_rect = full_rect;
+            if (context.animations_enabled) {
+                anim_state.mode = .Expanding;
+                anim_state.start_rect = gridCellRect(context, slot);
+            } else {
+                anim_state.mode = .Full;
+                anim_state.start_rect = full_rect;
+                anim_state.previous_session = slot;
+            }
+        },
+        .grid => {
+            if (anim_state.mode == .Grid) return;
+            if (countSpawnedSessions(context.sessions) <= 1) return error.SingleSession;
+
+            if (context.animations_enabled) {
+                grid_nav.startCollapseToGrid(
+                    anim_state,
+                    context.now,
+                    context.cell_width_pixels.*,
+                    context.cell_height_pixels.*,
+                    context.render_width,
+                    context.render_height,
+                    context.grid.cols,
+                );
+            } else {
+                anim_state.mode = .Grid;
+                anim_state.start_time = context.now;
+                anim_state.start_rect = full_rect;
+                anim_state.target_rect = gridCellRect(context, anim_state.focused_session);
+            }
+        },
+    }
+}
+
+fn failViewMode(io: std.Io, completion: *control.Completion, err: ViewModeError) void {
+    switch (err) {
+        error.SingleSession => completion.fail(io, .view_unavailable, "grid view needs more than one terminal"),
+        error.EmptySlot => completion.fail(io, .view_unavailable, "the focused grid slot has no terminal"),
+    }
+}
+
+fn overlayState(host: *const ControlHost) control.OverlayState {
+    return .{
+        .diff = host.diff_overlay.isShown(),
+        .reader = host.reader_overlay.isShown(),
+        .story = host.story_overlay.isShown(),
+        .metrics = host.metrics_overlay.isShown(),
+    };
+}
+
+fn focusedSessionId(context: *const SpawnSessionContext) ?usize {
+    const slot = context.anim_state.focused_session;
+    if (slot >= context.sessions.len) return null;
+    const session = context.sessions[slot];
+    return if (session.spawned) session.id else null;
+}
+
+fn handleStateRequest(context: *const SpawnSessionContext, host: *const ControlHost, completion: *control.Completion) void {
+    const mode = context.anim_state.mode;
+    completion.succeed(context.allocator, context.io, control.StateResult, .{
+        .instance_id = context.instance_id,
+        .version = build_options.version,
+        .view_mode = settledViewMode(mode),
+        .transitioning = isViewTransition(mode),
+        .focused_session_id = focusedSessionId(context),
+        .focused_slot = context.anim_state.focused_session,
+        .session_count = countSpawnedSessions(context.sessions),
+        .grid = .{ .cols = context.grid.cols, .rows = context.grid.rows },
+        .window = .{ .width = context.render_width, .height = context.render_height },
+        .terminal = .{ .cols = context.full_cols.*, .rows = context.full_rows.* },
+        .font_size = host.font_size.*,
+        .overlays = overlayState(host),
+    });
+}
+
+/// Restarts a session whose process exited, in the directory it was in. The
+/// terminal in the slot is a new session with a new id.
+fn handleRestartRequest(
+    context: *const SpawnSessionContext,
+    request: control.SessionRequest,
+    completion: *control.Completion,
+) void {
+    const allocator = context.allocator;
+    const io = context.io;
+    const session = agent_control.resolveSession(io, context.sessions, context.agent_board, request.session_id, completion) orelse return;
+    if (!session.dead) {
+        completion.fail(io, .session_not_exited, "the session's process is still running; use terminate_session to close it");
+        return;
+    }
+
+    const previous_id = session.id;
+    var working_dir = WorkingDir.init(allocator, session.cwd_path);
+    defer working_dir.deinit(allocator);
+    session.relaunch(working_dir.cwd_z, context.loop) catch |err| {
+        log.warn("control request failed to restart session {d}: {}", .{ previous_id, err });
+        completion.fail(io, .spawn_failed, "failed to restart the terminal session");
+        return;
+    };
+
+    const slot = session.slot_index;
+    const interaction = context.session_interaction_component;
+    interaction.resetView(slot);
+    interaction.setStatus(slot, .running);
+    interaction.setAttention(slot, false, context.now);
+    session.markDirty();
+
+    context.agent_board.markExited(io, previous_id);
+    context.agent_board.track(allocator, io, session.id) catch |err| {
+        log.warn("failed to track restarted session {d}: {}", .{ session.id, err });
+    };
+    completion.succeed(allocator, io, control.RestartResult, .{
+        .instance_id = context.instance_id,
+        .session_id = session.id,
+        .previous_session_id = previous_id,
+        .slot_index = slot,
+    });
+}
+
+/// Sends `cd` to the session's shell, like picking a recent folder. A running
+/// program would receive the command as input, so the shell must be at its prompt.
+fn handleChangeDirectoryRequest(
+    context: *const SpawnSessionContext,
+    request: control.ChangeDirectoryRequest,
+    completion: *control.Completion,
+) void {
+    const allocator = context.allocator;
+    const io = context.io;
+    const session = agent_control.resolveLiveSession(io, context.sessions, context.agent_board, request.session_id, completion) orelse return;
+    if (validateDirectoryArgument(io, request.path, "path must be an absolute directory", "path must be an existing directory")) |failure| {
+        completion.complete(io, .{ .failure = failure });
+        return;
+    }
+    if (session.hasForegroundProcess()) {
+        completion.fail(io, .session_busy, "a program is running in the session; the shell must be at its prompt to change directory");
+        return;
+    }
+
+    worktree.changeSessionDirectory(session, allocator, request.path) catch |err| switch (err) {
+        error.InvalidPath => {
+            completion.fail(io, .invalid_cwd, "path must not contain control characters");
+            return;
+        },
+        error.PathTooLong => {
+            completion.fail(io, .invalid_cwd, "path is too long to type at a prompt; at most 1023 bytes once quoted");
+            return;
+        },
+        else => {
+            log.warn("control request failed to change directory of session {d}: {}", .{ session.id, err });
+            completion.fail(io, .input_failed, "failed to send the directory change to the shell");
+            return;
+        },
+    };
+    context.session_interaction_component.setStatus(session.slot_index, .running);
+    context.session_interaction_component.setAttention(session.slot_index, false, context.now);
+    completion.succeed(allocator, io, control.ChangeDirectoryResult, .{
+        .instance_id = context.instance_id,
+        .session_id = session.id,
+        .path = request.path,
+    });
+}
+
+/// Applies an agent signal exactly as the notification socket would.
+fn handleNotifyRequest(
+    context: *const SpawnSessionContext,
+    request: control.NotifyRequest,
+    completion: *control.Completion,
+) void {
+    const allocator = context.allocator;
+    const io = context.io;
+    const board = context.agent_board;
+    const session = agent_control.resolveLiveSession(io, context.sessions, board, request.session_id, completion) orelse return;
+    if (agent_control.trackedRecord(allocator, io, board, session.id) == null) {
+        completion.fail(io, .internal_error, "failed to track the session's agent state");
+        return;
+    }
+
+    const status: app_state.SessionStatus = switch (request.signal) {
+        .ready => .idle,
+        .start => .running,
+        .awaiting_approval => .awaiting_approval,
+        .done => .done,
+    };
+    const outcome = applyStatusNotification(
+        io,
+        board,
+        context.session_interaction_component,
+        context.sessions,
+        context.anim_state,
+        .{ .session = session.id, .state = status },
+        context.now,
+    );
+    const record = board.get(io, session.id) orelse {
+        completion.fail(io, .internal_error, "the session's agent state disappeared");
+        return;
+    };
+    completion.succeed(allocator, io, control.NotifyResult, .{
+        .instance_id = context.instance_id,
+        .session_id = session.id,
+        .applied = outcome == .accepted,
+        .agent_state = record.state,
+        .state_seq = record.seq,
+    });
+}
+
+fn handleFocusRequest(
+    context: *const SpawnSessionContext,
+    request: control.FocusRequest,
+    completion: *control.Completion,
+) void {
+    const io = context.io;
+    const session = agent_control.resolveSession(io, context.sessions, context.agent_board, request.session_id, completion) orelse return;
+
+    settleViewTransition(context);
+    if (request.view) |view| {
+        // Checked before the focus moves, so a refused request changes nothing.
+        if (view == .grid and context.anim_state.mode != .Grid and countSpawnedSessions(context.sessions) <= 1) {
+            failViewMode(io, completion, error.SingleSession);
+            return;
+        }
+    }
+    focusSlot(context, session.slot_index);
+    if (request.view) |view| {
+        applyViewMode(context, view) catch |err| {
+            failViewMode(io, completion, err);
+            return;
+        };
+    }
+
+    completion.succeed(context.allocator, io, control.FocusResult, .{
+        .instance_id = context.instance_id,
+        .session_id = session.id,
+        .slot_index = session.slot_index,
+        .view_mode = settledViewMode(context.anim_state.mode),
+    });
+}
+
+fn handleViewModeRequest(
+    context: *const SpawnSessionContext,
+    request: control.ViewModeRequest,
+    completion: *control.Completion,
+) void {
+    settleViewTransition(context);
+    applyViewMode(context, request.mode) catch |err| {
+        failViewMode(context.io, completion, err);
+        return;
+    };
+    completion.succeed(context.allocator, context.io, control.ViewModeResult, .{
+        .instance_id = context.instance_id,
+        .view_mode = settledViewMode(context.anim_state.mode),
+        .focused_session_id = focusedSessionId(context),
+    });
+}
+
+fn handleFontSizeRequest(
+    context: *const SpawnSessionContext,
+    host: *const ControlHost,
+    request: control.FontSizeRequest,
+    completion: *control.Completion,
+) void {
+    const allocator = context.allocator;
+    const io = context.io;
+    const target: c_int = request.size;
+
+    if (target != host.font_size.*) {
+        const new_font = initSharedFont(allocator, host.renderer, host.font_cache, layout.scaledFontSize(target, context.ui_scale)) catch |err| {
+            log.warn("control request failed to load the font at size {d}: {}", .{ target, err });
+            completion.fail(io, .internal_error, "failed to load the font at the requested size");
+            return;
+        };
+        context.font.deinit();
+        context.font.* = new_font;
+        context.font.metrics = host.metrics;
+        host.font_size.* = target;
+
+        applyTerminalLayout(
+            context.sessions,
+            allocator,
+            context.font,
+            context.render_width,
+            context.render_height,
+            context.ui_scale,
+            context.anim_state,
+            context.grid.cols,
+            context.grid.rows,
+            context.grid_font_scale,
+            context.full_cols,
+            context.full_rows,
+            context.session_interaction_component,
+        );
+        host.persistence.font_size = target;
+        markPersistenceDirty(host.persistence_dirty, host.persistence_dirty_since_ms, context.now);
+
+        var toast_buf: [64]u8 = undefined;
+        const toast = std.fmt.bufPrint(&toast_buf, "Font size: {d}pt", .{target}) catch |err| blk: {
+            log.warn("failed to format font size toast: {}", .{err});
+            break :blk "Font size changed";
+        };
+        host.ui.showToast(toast, context.now);
+    }
+
+    completion.succeed(allocator, io, control.FontSizeResult, .{
+        .instance_id = context.instance_id,
+        .font_size = host.font_size.*,
+        .terminal = .{ .cols = context.full_cols.*, .rows = context.full_rows.* },
+    });
+}
+
+/// Starts closing the fullscreen overlays that are open, except `keep`.
+fn hideFullscreenOverlays(host: *const ControlHost, now: i64, keep: control.Overlay) void {
+    if (keep != .diff and host.diff_overlay.isShown()) host.diff_overlay.hide(now);
+    if (keep != .reader and host.reader_overlay.isShown()) host.reader_overlay.hide(now);
+    if (keep != .story and host.story_overlay.isShown()) host.story_overlay.hide(now);
+}
+
+fn handleShowOverlayRequest(
+    context: *const SpawnSessionContext,
+    host: *const ControlHost,
+    request: control.ShowOverlayRequest,
+    completion: *control.Completion,
+) void {
+    const allocator = context.allocator;
+    const io = context.io;
+    const now = context.now;
+
+    // Resolve the target first so a bad session id changes nothing.
+    const target: ?*SessionState = if (request.session_id) |session_id|
+        agent_control.resolveSession(io, context.sessions, context.agent_board, session_id, completion) orelse return
+    else
+        null;
+
+    switch (request.overlay) {
+        .metrics => {
+            if (!host.metrics_enabled) {
+                completion.fail(io, .overlay_unavailable, "metrics are disabled in config.toml ([metrics] enabled)");
+                return;
+            }
+            host.metrics_overlay.setShown(true);
+        },
+        .story => {
+            const path = request.path orelse {
+                completion.fail(io, .invalid_request, "path is required for the story overlay");
+                return;
+            };
+            if (!host.story_overlay.show(path, now)) {
+                completion.fail(io, .overlay_unavailable, "the story file could not be read or is empty");
+                return;
+            }
+        },
+        .diff => {
+            const cwd = if (target) |session|
+                session.cwd_path
+            else if (context.anim_state.focused_session < context.sessions.len)
+                context.sessions[context.anim_state.focused_session].cwd_path
+            else
+                null;
+            switch (host.diff_overlay.show(cwd, now)) {
+                .opened => {},
+                .not_a_repo => {
+                    completion.fail(io, .overlay_unavailable, "the session's directory is not inside a git repository");
+                    return;
+                },
+                .clean => {
+                    completion.fail(io, .overlay_unavailable, "the working tree is clean; there is no diff to show");
+                    return;
+                },
+            }
+        },
+        .reader => {
+            // The reader shows the focused terminal, so the target takes the focus.
+            if (target) |session| {
+                if (session.slot_index != context.anim_state.focused_session) {
+                    settleViewTransition(context);
+                    focusSlot(context, session.slot_index);
+                }
+            }
+            const focused = context.anim_state.focused_session;
+            const ui_snapshot = ui_host.makeUiHost(
+                now,
+                context.render_width,
+                context.render_height,
+                host.window_focused,
+                context.ui_scale,
+                context.cell_width_pixels.*,
+                context.cell_height_pixels.*,
+                context.grid.cols,
+                context.grid.rows,
+                context.full_cols.*,
+                context.full_rows.*,
+                context.anim_state,
+                context.sessions,
+                host.session_ui_info,
+                context.session_interaction_component.viewSlice(),
+                focused < context.sessions.len and context.sessions[focused].hasForegroundProcess(),
+                host.theme,
+            );
+            switch (host.reader_overlay.show(&ui_snapshot, now)) {
+                .opened => {},
+                .closed, .unavailable => {
+                    completion.fail(io, .overlay_unavailable, "reader mode needs a running terminal");
+                    return;
+                },
+            }
+        },
+    }
+    // The fullscreen overlays share the window: the one just shown replaces
+    // the others. A refused request returned above, so it closes nothing.
+    if (request.overlay != .metrics) hideFullscreenOverlays(host, now, request.overlay);
+
+    completion.succeed(allocator, io, control.OverlayResult, .{
+        .status = "shown",
+        .instance_id = context.instance_id,
+        .overlays = overlayState(host),
+    });
+}
+
+fn handleHideOverlayRequest(
+    context: *const SpawnSessionContext,
+    host: *const ControlHost,
+    request: control.HideOverlayRequest,
+    completion: *control.Completion,
+) void {
+    const now = context.now;
+    const all = request.overlay == null;
+    if ((all or request.overlay == .diff) and host.diff_overlay.isShown()) host.diff_overlay.hide(now);
+    if ((all or request.overlay == .reader) and host.reader_overlay.isShown()) host.reader_overlay.hide(now);
+    if ((all or request.overlay == .story) and host.story_overlay.isShown()) host.story_overlay.hide(now);
+    if (all or request.overlay == .metrics) host.metrics_overlay.setShown(false);
+
+    completion.succeed(context.allocator, context.io, control.OverlayResult, .{
+        .status = "hidden",
+        .instance_id = context.instance_id,
+        .overlays = overlayState(host),
+    });
+}
+
+/// Quits like a confirmed ⌘Q. Without `force` it refuses while programs are
+/// running, where the keyboard shortcut would ask for confirmation.
+fn handleQuitControlRequest(
+    context: *const SpawnSessionContext,
+    host: *const ControlHost,
+    request: control.QuitRequest,
+    completion: *control.Completion,
+) void {
+    if (!request.force and countForegroundProcesses(context.sessions) > 0) {
+        completion.fail(context.io, .processes_running, "programs are running in some terminals; pass force to quit anyway");
+        return;
+    }
+    host.quit_requested.* = true;
+    completion.succeed(context.allocator, context.io, control.QuitResult, .{ .instance_id = context.instance_id });
+}
+
 /// Runs the main-thread half of a control request. Terminations are deferred
 /// to `terminations` so they run after this frame's UI actions, whose slot
 /// indices a grid compaction would otherwise invalidate.
 fn handleControlRequest(
     context: *const SpawnSessionContext,
+    host: *const ControlHost,
     pending: *control.PendingRequest,
     terminations: *std.ArrayList(control.PendingRequest),
 ) void {
     const allocator = context.allocator;
     const io = context.io;
+    const interaction = context.session_interaction_component;
+    const completion = pending.completion;
     switch (pending.request) {
-        .spawn_session => |spawn| handleExternalSpawnRequest(context, spawn, pending.completion),
-        .list_sessions => agent_control.listSessions(allocator, io, context.instance_id, context.sessions, context.agent_board, pending.completion),
+        .spawn_session => |spawn| handleExternalSpawnRequest(context, spawn, completion),
+        .list_sessions => agent_control.listSessions(
+            allocator,
+            io,
+            context.instance_id,
+            context.sessions,
+            context.anim_state.focused_session,
+            context.agent_board,
+            completion,
+        ),
         .send_input => |send| {
-            if (agent_control.sendInput(allocator, io, context.sessions, context.agent_board, send, pending.completion)) |slot| {
-                const interaction = context.session_interaction_component;
+            if (agent_control.sendInput(allocator, io, context.sessions, context.agent_board, send, completion)) |slot| {
                 interaction.resetScrollIfNeeded(slot);
                 // A submitted delivery starts a turn, like a `start` hook; agents
                 // without that hook would otherwise keep the previous `done` look.
@@ -990,15 +1568,40 @@ fn handleControlRequest(
         .terminate_session => {
             terminations.append(allocator, pending.*) catch |err| {
                 log.warn("failed to queue session termination: {}", .{err});
-                pending.completion.fail(io, .internal_error, "failed to queue the termination");
+                completion.fail(io, .internal_error, "failed to queue the termination");
                 pending.request.deinit(allocator);
             };
             return;
         },
         .wait_for_session => {
             log.warn("wait_for_session reached the main thread; the control listener answers it", .{});
-            pending.completion.fail(io, .internal_error, "wait_for_session is answered by the control listener");
+            completion.fail(io, .internal_error, "wait_for_session is answered by the control listener");
         },
+        .get_state => handleStateRequest(context, host, completion),
+        .read_session => |read| agent_control.readSession(allocator, io, context.sessions, context.agent_board, read, completion),
+        .send_keys => |send| {
+            if (agent_control.sendKeys(allocator, io, context.sessions, context.agent_board, send, completion)) |slot| {
+                interaction.resetScrollIfNeeded(slot);
+            }
+        },
+        .clear_session => |clear| {
+            if (agent_control.clearSession(allocator, io, context.sessions, context.agent_board, clear, completion)) |slot| {
+                interaction.resetScrollIfNeeded(slot);
+            }
+        },
+        .restart_session => |restart| handleRestartRequest(context, restart, completion),
+        .change_directory => |change| handleChangeDirectoryRequest(context, change, completion),
+        .notify_session => |note| handleNotifyRequest(context, note, completion),
+        .focus_session => |focus| handleFocusRequest(context, focus, completion),
+        .set_view_mode => |view| handleViewModeRequest(context, view, completion),
+        .set_font_size => |font_size| handleFontSizeRequest(context, host, font_size, completion),
+        .show_overlay => |show| handleShowOverlayRequest(context, host, show, completion),
+        .hide_overlay => |hide| handleHideOverlayRequest(context, host, hide, completion),
+        .show_toast => |toast| {
+            host.ui.showToast(toast.message, context.now);
+            completion.succeed(allocator, io, control.ToastResult, .{ .instance_id = context.instance_id });
+        },
+        .quit_app => |quit| handleQuitControlRequest(context, host, quit, completion),
     }
     pending.request.deinit(allocator);
 }
@@ -3041,7 +3644,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         const had_notifications = notifications.items.len > 0;
         for (notifications.items) |note| {
             switch (note) {
-                .status => |s| applyStatusNotification(io, &agent_board, session_interaction_component, sessions, &anim_state, s, now),
+                .status => |s| _ = applyStatusNotification(io, &agent_board, session_interaction_component, sessions, &anim_state, s, now),
                 .story => |s| {
                     if (!story_overlay_component.show(s.path, now)) {
                         ui.showToast("Failed to open story file", now);
@@ -3058,8 +3661,34 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         const had_control_requests = control_requests.items.len > 0;
         var control_terminations: std.ArrayList(control.PendingRequest) = .empty;
         defer failControlRequests(allocator, io, &control_terminations);
+        var control_quit_requested = false;
+        const control_host = ControlHost{
+            .ui = &ui,
+            .diff_overlay = diff_overlay_component,
+            .reader_overlay = reader_overlay_component,
+            .story_overlay = story_overlay_component,
+            .metrics_overlay = metrics_overlay_component,
+            .metrics_enabled = config.metrics.enabled,
+            .window_focused = window_focused,
+            .session_ui_info = session_ui_info,
+            .theme = &theme,
+            .renderer = renderer,
+            .font_cache = &shared_font_cache,
+            .metrics = metrics_ptr,
+            .font_size = &font_size,
+            .persistence = &persistence,
+            .persistence_dirty = &persistence_dirty,
+            .persistence_dirty_since_ms = &persistence_dirty_since_ms,
+            .quit_requested = &control_quit_requested,
+        };
         for (control_requests.items) |*request| {
-            handleControlRequest(&spawn_context, request, &control_terminations);
+            handleControlRequest(&spawn_context, &control_host, request, &control_terminations);
+        }
+        if (control_quit_requested and !quit_teardown.active) {
+            log.info("control request quits the app", .{});
+            if (startQuitFlow(io, &quit_teardown, sessions[0..], quit_blocking_overlay_component)) {
+                running = false;
+            }
         }
 
         drainPendingSessionSends(allocator, &pending_sends, sessions, now, &ui);
@@ -4302,24 +4931,39 @@ test "applyStatusNotification updates the tile only for hooks the agent board ac
     try board.track(allocator, io, 4);
 
     // ready from a fresh session is accepted: board and tile both go idle.
-    applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .idle }, 10);
+    try std.testing.expectEqual(
+        agent_state.HookOutcome.accepted,
+        applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .idle }, 10),
+    );
     try std.testing.expectEqual(agent_state.AgentState.idle, (board.get(io, 4) orelse return error.TestUnexpectedResult).state);
     try std.testing.expectEqual(app_state.SessionStatus.idle, views[0].status);
 
     // ready during a turn (SessionStart after a compaction) changes nothing.
     _ = board.markDelivered(io, 4);
-    applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .awaiting_approval }, 20);
+    try std.testing.expectEqual(
+        agent_state.HookOutcome.accepted,
+        applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .awaiting_approval }, 20),
+    );
     try std.testing.expectEqual(app_state.SessionStatus.awaiting_approval, views[0].status);
     try std.testing.expect(views[0].attention);
-    applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .idle }, 30);
+    try std.testing.expectEqual(
+        agent_state.HookOutcome.ignored,
+        applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .idle }, 30),
+    );
     try std.testing.expectEqual(agent_state.AgentState.awaiting_approval, (board.get(io, 4) orelse return error.TestUnexpectedResult).state);
     try std.testing.expectEqual(app_state.SessionStatus.awaiting_approval, views[0].status);
     try std.testing.expect(views[0].attention);
 
     // The idle reminder keeps the tile's attention while the board stays idle.
-    applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .done }, 40);
+    try std.testing.expectEqual(
+        agent_state.HookOutcome.accepted,
+        applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .done }, 40),
+    );
     views[0].attention = false;
-    applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .awaiting_approval }, 50);
+    try std.testing.expectEqual(
+        agent_state.HookOutcome.idle_reminder,
+        applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .awaiting_approval }, 50),
+    );
     try std.testing.expectEqual(agent_state.AgentState.idle, (board.get(io, 4) orelse return error.TestUnexpectedResult).state);
     try std.testing.expectEqual(app_state.SessionStatus.awaiting_approval, views[0].status);
     try std.testing.expect(views[0].attention);
@@ -4328,7 +4972,311 @@ test "applyStatusNotification updates the tile only for hooks the agent board ac
     board.markExited(io, 4);
     views[0].status = .done;
     views[0].attention = false;
-    applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .awaiting_approval }, 60);
+    try std.testing.expectEqual(
+        agent_state.HookOutcome.ignored,
+        applyStatusNotification(io, &board, &interaction, sessions, &anim_state, .{ .session = 4, .state = .awaiting_approval }, 60),
+    );
     try std.testing.expectEqual(app_state.SessionStatus.done, views[0].status);
     try std.testing.expect(!views[0].attention);
+}
+
+/// A grid of spawned sessions without shells or terminals, enough for the
+/// control handlers that only move the focus and switch view modes.
+const ControlTestFixture = struct {
+    const session_count = 3;
+
+    session_storage: [session_count]SessionState = undefined,
+    sessions: [session_count]*SessionState = undefined,
+    views: [session_count]SessionViewState = @splat(.{}),
+    interaction: ui_mod.SessionInteractionComponent = undefined,
+    anim_state: AnimationState = undefined,
+    grid: GridLayout = undefined,
+    board: agent_state.Board = .{},
+    full_cols: u16 = 80,
+    full_rows: u16 = 24,
+    cell_width: c_int = 400,
+    cell_height: c_int = 300,
+
+    fn init(self: *ControlTestFixture) !void {
+        const allocator = std.testing.allocator;
+        for (&self.session_storage, 0..) |*session, idx| {
+            session.id = 10 + idx;
+            session.slot_index = idx;
+            session.spawned = true;
+            session.dead = false;
+            session.render_epoch = 0;
+            session.terminal = null;
+            session.shell = null;
+            self.sessions[idx] = session;
+            try self.board.track(allocator, std.testing.io, session.id);
+        }
+        self.interaction.sessions = &self.sessions;
+        self.interaction.views = &self.views;
+        self.anim_state.mode = .Grid;
+        self.anim_state.focused_session = 0;
+        self.anim_state.previous_session = 0;
+        self.grid = try GridLayout.init(allocator);
+        self.grid.cols = 2;
+        self.grid.rows = 2;
+    }
+
+    fn deinit(self: *ControlTestFixture) void {
+        self.grid.deinit();
+        self.board.deinit(std.testing.allocator);
+    }
+
+    fn context(self: *ControlTestFixture, animations_enabled: bool, now: i64) SpawnSessionContext {
+        return .{
+            .allocator = std.testing.allocator,
+            .io = std.testing.io,
+            .sessions = &self.sessions,
+            .grid = &self.grid,
+            .anim_state = &self.anim_state,
+            .session_interaction_component = &self.interaction,
+            .loop = undefined,
+            .animations_enabled = animations_enabled,
+            .now = now,
+            .render_width = 800,
+            .render_height = 600,
+            .ui_scale = 1.0,
+            .font = undefined,
+            .grid_font_scale = 1.0,
+            .full_cols = &self.full_cols,
+            .full_rows = &self.full_rows,
+            .cell_width_pixels = &self.cell_width,
+            .cell_height_pixels = &self.cell_height,
+            .agent_board = &self.board,
+            .instance_id = "1-ab",
+        };
+    }
+};
+
+fn expectControlSuccess(completion: *control.Completion) !std.json.Parsed(std.json.Value) {
+    switch (completion.wait(std.testing.io)) {
+        .failure => |failure| {
+            std.debug.print("unexpected failure: {s}: {s}\n", .{ @tagName(failure.code), failure.message });
+            return error.TestUnexpectedResult;
+        },
+        .success => |payload| {
+            defer std.testing.allocator.free(payload);
+            return std.json.parseFromSlice(std.json.Value, std.testing.allocator, payload, .{});
+        },
+    }
+}
+
+/// The `result` object of a parsed success reply.
+fn controlResult(parsed: std.json.Parsed(std.json.Value)) !std.json.ObjectMap {
+    const result = parsed.value.object.get("result") orelse return error.TestUnexpectedResult;
+    return result.object;
+}
+
+fn controlResultField(parsed: std.json.Parsed(std.json.Value), name: []const u8) !std.json.Value {
+    return (try controlResult(parsed)).get(name) orelse error.TestUnexpectedResult;
+}
+
+fn expectControlFailure(completion: *control.Completion, code: control.ErrorCode) !void {
+    switch (completion.wait(std.testing.io)) {
+        .failure => |failure| try std.testing.expectEqual(code, failure.code),
+        .success => |payload| {
+            std.testing.allocator.free(payload);
+            return error.TestUnexpectedResult;
+        },
+    }
+}
+
+const test_control_instance = control.InstanceId.fromSlice("1-ab") catch unreachable;
+
+test "focus_session moves the grid selection and reports the view mode" {
+    var fixture = ControlTestFixture{};
+    try fixture.init();
+    defer fixture.deinit();
+    const context = fixture.context(true, 1000);
+
+    var completion = control.Completion{};
+    handleFocusRequest(&context, .{ .instance_id = test_control_instance, .session_id = 12 }, &completion);
+    var parsed = try expectControlSuccess(&completion);
+    defer parsed.deinit();
+    const result = try controlResult(parsed);
+    try std.testing.expectEqualStrings("focused", result.get("status").?.string);
+    try std.testing.expectEqualStrings("grid", result.get("view_mode").?.string);
+    try std.testing.expectEqual(@as(i64, 2), result.get("slot_index").?.integer);
+
+    try std.testing.expectEqual(app_state.ViewMode.Grid, fixture.anim_state.mode);
+    try std.testing.expectEqual(@as(usize, 2), fixture.anim_state.focused_session);
+    try std.testing.expectEqual(@as(usize, 0), fixture.anim_state.previous_session);
+    try std.testing.expectEqual(@as(i64, 1000), fixture.views[2].nav_wave_start_time);
+
+    var missing = control.Completion{};
+    handleFocusRequest(&context, .{ .instance_id = test_control_instance, .session_id = 99 }, &missing);
+    try expectControlFailure(&missing, .session_not_found);
+    try std.testing.expectEqual(@as(usize, 2), fixture.anim_state.focused_session);
+}
+
+test "focus_session with a view expands from the session's grid cell or switches at once" {
+    var fixture = ControlTestFixture{};
+    try fixture.init();
+    defer fixture.deinit();
+    fixture.views[1].status = .done;
+    fixture.views[1].attention = true;
+
+    const animated = fixture.context(true, 2000);
+    var expand = control.Completion{};
+    handleFocusRequest(&animated, .{ .instance_id = test_control_instance, .session_id = 11, .view = .full }, &expand);
+    var parsed = try expectControlSuccess(&expand);
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("full", (try controlResultField(parsed, "view_mode")).string);
+
+    try std.testing.expectEqual(app_state.ViewMode.Expanding, fixture.anim_state.mode);
+    try std.testing.expectEqual(@as(usize, 1), fixture.anim_state.focused_session);
+    try std.testing.expectEqual(@as(i64, 2000), fixture.anim_state.start_time);
+    // Slot 1 is the second cell of the first row.
+    try std.testing.expectEqual(Rect{ .x = 400, .y = 0, .w = 400, .h = 300 }, fixture.anim_state.start_rect);
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 800, .h = 600 }, fixture.anim_state.target_rect);
+    // Showing the terminal acknowledges its highlight, as when the user opens it.
+    try std.testing.expectEqual(app_state.SessionStatus.running, fixture.views[1].status);
+    try std.testing.expect(!fixture.views[1].attention);
+
+    // A request during the animation starts from the mode it was heading to:
+    // the next session replaces the displayed one without another animation.
+    var switch_session = control.Completion{};
+    handleFocusRequest(&animated, .{ .instance_id = test_control_instance, .session_id = 12 }, &switch_session);
+    var switched = try expectControlSuccess(&switch_session);
+    defer switched.deinit();
+    try std.testing.expectEqual(app_state.ViewMode.Full, fixture.anim_state.mode);
+    try std.testing.expectEqual(@as(usize, 2), fixture.anim_state.focused_session);
+    try std.testing.expectEqual(@as(usize, 1), fixture.anim_state.previous_session);
+
+    const instant = fixture.context(false, 3000);
+    var collapse = control.Completion{};
+    handleFocusRequest(&instant, .{ .instance_id = test_control_instance, .session_id = 10, .view = .grid }, &collapse);
+    var collapsed = try expectControlSuccess(&collapse);
+    defer collapsed.deinit();
+    try std.testing.expectEqual(app_state.ViewMode.Grid, fixture.anim_state.mode);
+    try std.testing.expectEqual(@as(usize, 0), fixture.anim_state.focused_session);
+}
+
+test "set_view_mode switches between grid and full and settles a running transition" {
+    var fixture = ControlTestFixture{};
+    try fixture.init();
+    defer fixture.deinit();
+    fixture.anim_state.focused_session = 2;
+
+    const instant = fixture.context(false, 100);
+    var to_full = control.Completion{};
+    handleViewModeRequest(&instant, .{ .instance_id = test_control_instance, .mode = .full }, &to_full);
+    var full = try expectControlSuccess(&to_full);
+    defer full.deinit();
+    const full_result = try controlResult(full);
+    try std.testing.expectEqualStrings("full", full_result.get("view_mode").?.string);
+    try std.testing.expectEqual(@as(i64, 12), full_result.get("focused_session_id").?.integer);
+    try std.testing.expectEqual(app_state.ViewMode.Full, fixture.anim_state.mode);
+
+    // Asking for the current mode changes nothing.
+    var again = control.Completion{};
+    handleViewModeRequest(&instant, .{ .instance_id = test_control_instance, .mode = .full }, &again);
+    var unchanged = try expectControlSuccess(&again);
+    defer unchanged.deinit();
+    try std.testing.expectEqual(app_state.ViewMode.Full, fixture.anim_state.mode);
+
+    const animated = fixture.context(true, 200);
+    var to_grid = control.Completion{};
+    handleViewModeRequest(&animated, .{ .instance_id = test_control_instance, .mode = .grid }, &to_grid);
+    var grid = try expectControlSuccess(&to_grid);
+    defer grid.deinit();
+    try std.testing.expectEqualStrings("grid", (try controlResultField(grid, "view_mode")).string);
+    try std.testing.expectEqual(app_state.ViewMode.Collapsing, fixture.anim_state.mode);
+    // Slot 2 is the first cell of the second row.
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 300, .w = 400, .h = 300 }, fixture.anim_state.target_rect);
+
+    // Mid-collapse, a request for full view ends the collapse and expands again.
+    const epoch_before = fixture.session_storage[2].render_epoch;
+    var back_to_full = control.Completion{};
+    handleViewModeRequest(&animated, .{ .instance_id = test_control_instance, .mode = .full }, &back_to_full);
+    var expanded = try expectControlSuccess(&back_to_full);
+    defer expanded.deinit();
+    try std.testing.expectEqual(app_state.ViewMode.Expanding, fixture.anim_state.mode);
+    try std.testing.expect(fixture.session_storage[2].render_epoch != epoch_before);
+}
+
+test "set_view_mode refuses grid view with a single terminal and settles a grid resize" {
+    var fixture = ControlTestFixture{};
+    try fixture.init();
+    defer fixture.deinit();
+    const context = fixture.context(true, 500);
+
+    fixture.anim_state.mode = .GridResizing;
+    fixture.grid.is_resizing = true;
+    var settle = control.Completion{};
+    handleViewModeRequest(&context, .{ .instance_id = test_control_instance, .mode = .grid }, &settle);
+    var settled = try expectControlSuccess(&settle);
+    defer settled.deinit();
+    try std.testing.expectEqual(app_state.ViewMode.Grid, fixture.anim_state.mode);
+    try std.testing.expect(!fixture.grid.is_resizing);
+
+    fixture.session_storage[1].spawned = false;
+    fixture.session_storage[2].spawned = false;
+    fixture.anim_state.mode = .Full;
+    var single = control.Completion{};
+    handleViewModeRequest(&context, .{ .instance_id = test_control_instance, .mode = .grid }, &single);
+    try expectControlFailure(&single, .view_unavailable);
+    try std.testing.expectEqual(app_state.ViewMode.Full, fixture.anim_state.mode);
+
+    // The refusal also leaves the focus alone.
+    var focus = control.Completion{};
+    handleFocusRequest(&context, .{ .instance_id = test_control_instance, .session_id = 10, .view = .grid }, &focus);
+    try expectControlFailure(&focus, .view_unavailable);
+
+    // An empty focused slot cannot be expanded.
+    fixture.anim_state.mode = .Grid;
+    fixture.anim_state.focused_session = 1;
+    var empty = control.Completion{};
+    handleViewModeRequest(&context, .{ .instance_id = test_control_instance, .mode = .full }, &empty);
+    try expectControlFailure(&empty, .view_unavailable);
+    try std.testing.expectEqual(app_state.ViewMode.Grid, fixture.anim_state.mode);
+}
+
+test "notify_session applies agent signals to the board and the tile" {
+    var fixture = ControlTestFixture{};
+    try fixture.init();
+    defer fixture.deinit();
+    const context = fixture.context(true, 700);
+
+    var done = control.Completion{};
+    handleNotifyRequest(&context, .{ .instance_id = test_control_instance, .session_id = 11, .signal = .done }, &done);
+    var parsed = try expectControlSuccess(&done);
+    defer parsed.deinit();
+    const result = try controlResult(parsed);
+    try std.testing.expect(result.get("applied").?.bool);
+    try std.testing.expectEqualStrings("idle", result.get("agent_state").?.string);
+    try std.testing.expectEqual(app_state.SessionStatus.done, fixture.views[1].status);
+    try std.testing.expect(fixture.views[1].attention);
+
+    // `ready` only matters before the first signal.
+    var ready = control.Completion{};
+    handleNotifyRequest(&context, .{ .instance_id = test_control_instance, .session_id = 11, .signal = .ready }, &ready);
+    var ignored = try expectControlSuccess(&ready);
+    defer ignored.deinit();
+    const ignored_result = try controlResult(ignored);
+    try std.testing.expect(!ignored_result.get("applied").?.bool);
+    try std.testing.expectEqual(result.get("state_seq").?.integer, ignored_result.get("state_seq").?.integer);
+    try std.testing.expectEqual(app_state.SessionStatus.done, fixture.views[1].status);
+
+    fixture.session_storage[1].dead = true;
+    var dead = control.Completion{};
+    handleNotifyRequest(&context, .{ .instance_id = test_control_instance, .session_id = 11, .signal = .start }, &dead);
+    try expectControlFailure(&dead, .session_exited);
+}
+
+test "settledViewMode maps every transition to the mode it ends in" {
+    try std.testing.expectEqual(control.ViewMode.grid, settledViewMode(.Grid));
+    try std.testing.expectEqual(control.ViewMode.grid, settledViewMode(.Collapsing));
+    try std.testing.expectEqual(control.ViewMode.grid, settledViewMode(.GridResizing));
+    try std.testing.expectEqual(control.ViewMode.full, settledViewMode(.Full));
+    try std.testing.expectEqual(control.ViewMode.full, settledViewMode(.Expanding));
+    for ([_]app_state.ViewMode{ .PanningLeft, .PanningRight, .PanningUp, .PanningDown }) |mode| {
+        try std.testing.expectEqual(control.ViewMode.full, settledViewMode(mode));
+        try std.testing.expect(isViewTransition(mode));
+    }
+    try std.testing.expect(!isViewTransition(.Grid));
+    try std.testing.expect(!isViewTransition(.Full));
 }

@@ -51,6 +51,14 @@ pub const MetricsOverlayComponent = struct {
         self.first_frame.markTransition();
     }
 
+    pub fn isShown(self: *const MetricsOverlayComponent) bool {
+        return self.visible;
+    }
+
+    pub fn setShown(self: *MetricsOverlayComponent, shown: bool) void {
+        if (self.visible != shown) self.toggle();
+    }
+
     pub fn destroy(self: *MetricsOverlayComponent, renderer: *c.SDL_Renderer) void {
         if (self.texture) |tex| {
             c.SDL_DestroyTexture(tex);
@@ -364,4 +372,22 @@ test "metrics overlay samples only when its interval is due" {
         MetricsOverlayComponent.sample_interval_ms,
         0,
     ));
+}
+
+test "setShown changes visibility only when it differs and requests a frame" {
+    const component = try MetricsOverlayComponent.init(std.testing.allocator);
+    defer std.testing.allocator.destroy(component);
+
+    try std.testing.expect(!component.isShown());
+    component.setShown(false);
+    try std.testing.expect(!component.first_frame.wantsFrame());
+
+    component.setShown(true);
+    try std.testing.expect(component.isShown());
+    try std.testing.expect(component.first_frame.wantsFrame());
+
+    component.first_frame.markDrawn();
+    component.setShown(true);
+    try std.testing.expect(component.isShown());
+    try std.testing.expect(!component.first_frame.wantsFrame());
 }

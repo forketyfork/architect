@@ -4,6 +4,7 @@ const c = @import("../c.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const app_state = @import("app_state.zig");
+const key_spec = @import("key_spec.zig");
 
 const SessionState = session_state.SessionState;
 
@@ -151,6 +152,83 @@ pub fn handleKeyInput(focused: *SessionState, key: c.SDL_Keycode, mod: c.SDL_Key
         try focused.sendInput(buf[0..n]);
     }
     return n > 0;
+}
+
+/// Room for one chord: a press sequence followed by a release sequence.
+pub const max_chord_bytes: usize = 128;
+
+pub const EncodeChordError = error{
+    /// The session has no live terminal to type into.
+    NotReady,
+    /// The terminal's current key encoding has no sequence for the chord,
+    /// such as a Command chord outside the Kitty keyboard protocol.
+    UnsupportedKey,
+};
+
+/// Encodes one tap of `chord` for the session's terminal: the press, and the
+/// release when the program asked for release events. The bytes are what the
+/// same physical keys produce, so they follow the terminal's cursor-key mode
+/// and keyboard protocol.
+pub fn encodeChord(session: *const SessionState, chord: key_spec.Chord, buf: []u8) EncodeChordError![]const u8 {
+    if (!session.spawned or session.dead or session.shell == null) return error.NotReady;
+    var options: input.KeyEncodingOptions = if (session.terminal) |*terminal|
+        .fromTerminal(terminal)
+    else
+        .default;
+    options.macos_option_as_alt = .true;
+
+    var mod: c.SDL_Keymod = 0;
+    if (chord.ctrl) mod |= c.SDL_KMOD_LCTRL;
+    if (chord.alt) mod |= c.SDL_KMOD_LALT;
+    if (chord.shift) mod |= c.SDL_KMOD_LSHIFT;
+    if (chord.super) mod |= c.SDL_KMOD_LGUI;
+    const key: c.SDL_Keycode = switch (chord.key) {
+        .named => |named| namedKeycode(named),
+        // SDL keycodes of printable keys are their unshifted ASCII codes. A
+        // capital letter on its own is typed with Shift; next to Ctrl, Alt, or
+        // Command the case is only spelling ("ctrl+C" is Ctrl+C).
+        .char => |char| blk: {
+            if (std.ascii.isUpper(char) and !chord.ctrl and !chord.alt and !chord.super) mod |= c.SDL_KMOD_LSHIFT;
+            break :blk std.ascii.toLower(char);
+        },
+    };
+
+    const press_len = input.encodeTypedKeyEvent(key, mod, .press, options, buf) catch return error.UnsupportedKey;
+    if (press_len == 0) return error.UnsupportedKey;
+    const release_len = input.encodeTypedKeyEvent(key, mod, .release, options, buf[press_len..]) catch return error.UnsupportedKey;
+    return buf[0 .. press_len + release_len];
+}
+
+fn namedKeycode(named: key_spec.Named) c.SDL_Keycode {
+    return switch (named) {
+        .enter => c.SDLK_RETURN,
+        .tab => c.SDLK_TAB,
+        .escape => c.SDLK_ESCAPE,
+        .backspace => c.SDLK_BACKSPACE,
+        .space => c.SDLK_SPACE,
+        .up => c.SDLK_UP,
+        .down => c.SDLK_DOWN,
+        .left => c.SDLK_LEFT,
+        .right => c.SDLK_RIGHT,
+        .home => c.SDLK_HOME,
+        .end => c.SDLK_END,
+        .page_up => c.SDLK_PAGEUP,
+        .page_down => c.SDLK_PAGEDOWN,
+        .insert => c.SDLK_INSERT,
+        .delete => c.SDLK_DELETE,
+        .f1 => c.SDLK_F1,
+        .f2 => c.SDLK_F2,
+        .f3 => c.SDLK_F3,
+        .f4 => c.SDLK_F4,
+        .f5 => c.SDLK_F5,
+        .f6 => c.SDLK_F6,
+        .f7 => c.SDLK_F7,
+        .f8 => c.SDLK_F8,
+        .f9 => c.SDLK_F9,
+        .f10 => c.SDLK_F10,
+        .f11 => c.SDLK_F11,
+        .f12 => c.SDLK_F12,
+    };
 }
 
 const KeyInputTestSession = struct {
@@ -341,4 +419,79 @@ test "plain escape sends a deferred press release pair only for a short tap" {
         try escape.release(&sessions, .Grid);
         try fixture.expectOutput("");
     }
+}
+
+fn expectChord(session: *const SessionState, text: []const u8, expected: []const u8) !void {
+    var buf: [max_chord_bytes]u8 = undefined;
+    const bytes = encodeChord(session, try key_spec.parse(text), &buf) catch |err| {
+        std.debug.print("chord {s} failed: {}\n", .{ text, err });
+        return err;
+    };
+    std.testing.expectEqualSlices(u8, expected, bytes) catch |err| {
+        std.debug.print("wrong bytes for chord {s}\n", .{text});
+        return err;
+    };
+}
+
+test "encodeChord types named keys, control characters, and text in the legacy encoding" {
+    var fixture = try KeyInputTestSession.init(7, "");
+    defer fixture.deinit();
+    const session = &fixture.session;
+
+    try expectChord(session, "enter", "\r");
+    try expectChord(session, "tab", "\t");
+    try expectChord(session, "shift+tab", "\x1b[Z");
+    try expectChord(session, "escape", "\x1b");
+    try expectChord(session, "backspace", "\x7f");
+    try expectChord(session, "space", " ");
+    try expectChord(session, "up", "\x1b[A");
+    try expectChord(session, "down", "\x1b[B");
+    try expectChord(session, "pagedown", "\x1b[6~");
+    try expectChord(session, "delete", "\x1b[3~");
+    try expectChord(session, "f5", "\x1b[15~");
+    try expectChord(session, "ctrl+c", "\x03");
+    try expectChord(session, "ctrl+C", "\x03");
+    try expectChord(session, "ctrl+d", "\x04");
+    try expectChord(session, "ctrl+l", "\x0c");
+    try expectChord(session, "y", "y");
+    try expectChord(session, "Y", "Y");
+    try expectChord(session, "shift+y", "Y");
+    try expectChord(session, "1", "1");
+    try expectChord(session, "/", "/");
+    try expectChord(session, "shift+1", "!");
+    try expectChord(session, "shift+/", "?");
+    try expectChord(session, "shift+;", ":");
+    try expectChord(session, "shift+-", "_");
+    try expectChord(session, "shift+\\", "|");
+    try expectChord(session, "shift+'", "\"");
+    try expectChord(session, "!", "!");
+    try expectChord(session, "alt+b", "\x1bb");
+    try expectChord(session, "ctrl+left", "\x1b[1;5D");
+}
+
+test "encodeChord follows the terminal's cursor-key mode and keyboard protocol" {
+    var application = try KeyInputTestSession.init(7, "\x1b[?1h");
+    defer application.deinit();
+    try expectChord(&application.session, "up", "\x1bOA");
+
+    // With release events requested, a tap is a press followed by a release.
+    var kitty = try KeyInputTestSession.init(8, "\x1b[>3u");
+    defer kitty.deinit();
+    try expectChord(&kitty.session, "escape", "\x1b[27u\x1b[27;1:3u");
+    try expectChord(&kitty.session, "left", "\x1b[1;1:1D\x1b[1;1:3D");
+    try expectChord(&kitty.session, "ctrl+c", "\x1b[99;5u\x1b[99;5:3u");
+    try expectChord(&kitty.session, "cmd+left", "\x1b[1;9:1D\x1b[1;9:3D");
+}
+
+test "encodeChord refuses chords the encoding cannot represent and sessions that cannot take input" {
+    var fixture = try KeyInputTestSession.init(7, "");
+    defer fixture.deinit();
+    var buf: [max_chord_bytes]u8 = undefined;
+
+    // Outside the Kitty protocol a text key has no Command encoding.
+    try std.testing.expectError(error.UnsupportedKey, encodeChord(&fixture.session, try key_spec.parse("cmd+c"), &buf));
+
+    fixture.session.dead = true;
+    try std.testing.expectError(error.NotReady, encodeChord(&fixture.session, try key_spec.parse("enter"), &buf));
+    try fixture.expectOutput("");
 }

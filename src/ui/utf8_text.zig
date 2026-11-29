@@ -30,6 +30,18 @@ pub fn decodeAt(text: []const u8, i: usize) Decoded {
     return .{ .cp = cp, .len = seq_len };
 }
 
+/// The longest prefix of `text` that fits `max_bytes` without ending inside
+/// a UTF-8 sequence.
+pub fn truncatedLen(text: []const u8, max_bytes: usize) usize {
+    var i: usize = 0;
+    while (i < text.len) {
+        const len = decodeAt(text, i).len;
+        if (i + len > max_bytes) break;
+        i += len;
+    }
+    return i;
+}
+
 /// Columns `text` occupies, one per codepoint or malformed byte.
 pub fn columnCount(text: []const u8) usize {
     var cols: usize = 0;
@@ -86,4 +98,16 @@ test "prefixLen stops on a codepoint boundary" {
     try std.testing.expectEqual(rule.len, prefixLen(rule, 10));
     try std.testing.expectEqual(@as(usize, 0), prefixLen(rule, 0));
     try std.testing.expectEqual(@as(usize, 4), prefixLen("\x80─x", 2));
+}
+
+test "truncatedLen stops before a sequence that would not fit" {
+    try std.testing.expectEqual(@as(usize, 3), truncatedLen("abcd", 3));
+    try std.testing.expectEqual(@as(usize, 4), truncatedLen("abcd", 10));
+    // U+00E9 takes two bytes, U+1F600 four.
+    try std.testing.expectEqual(@as(usize, 4), truncatedLen("ab\u{e9}", 4));
+    try std.testing.expectEqual(@as(usize, 2), truncatedLen("ab\u{e9}", 3));
+    try std.testing.expectEqual(@as(usize, 1), truncatedLen("a\u{1f600}", 4));
+    try std.testing.expectEqual(@as(usize, 5), truncatedLen("a\u{1f600}", 5));
+    // A malformed byte counts as one unit.
+    try std.testing.expectEqual(@as(usize, 2), truncatedLen("a\xffb", 2));
 }

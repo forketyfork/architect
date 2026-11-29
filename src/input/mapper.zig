@@ -81,7 +81,26 @@ pub fn terminalHotkeyLabel(index: usize) ?[]const u8 {
 pub const KeyEncodingOptions = ghostty_vt.input.KeyEncodeOptions;
 pub const KeyAction = ghostty_vt.input.KeyAction;
 
+const TextKeys = enum {
+    /// SDL delivers the text of a key press in a separate SDL_TEXT_INPUT
+    /// event, so the press itself is not encoded.
+    from_text_input,
+    /// No text event follows, so the press carries its own text.
+    typed,
+};
+
 pub fn encodeKeyEvent(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, options: KeyEncodingOptions, buf: []u8) std.Io.Writer.Error!usize {
+    return encodeKey(key, mod, action, options, .from_text_input, buf);
+}
+
+/// Encodes a key event that does not come from the keyboard (a control
+/// request typing a chord), where no SDL_TEXT_INPUT event will deliver the
+/// text of a printable key.
+pub fn encodeTypedKeyEvent(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, options: KeyEncodingOptions, buf: []u8) std.Io.Writer.Error!usize {
+    return encodeKey(key, mod, action, options, .typed, buf);
+}
+
+fn encodeKey(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, options: KeyEncodingOptions, text_keys: TextKeys, buf: []u8) std.Io.Writer.Error!usize {
     var writer = std.Io.Writer.fixed(buf);
     if (action != .release) {
         if (compatibilityKeyBinding(key, mod, options)) |sequence| {
@@ -94,7 +113,8 @@ pub fn encodeKeyEvent(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, 
     const printable = key >= 0x20 and key <= 0x7e;
     const keypad_operator = key == c.SDLK_KP_PLUS or key == c.SDLK_KP_MINUS;
     const command_font_key = (key == c.SDLK_MINUS or keypad_operator) and (mod & c.SDL_KMOD_GUI) != 0;
-    if ((printable or keypad_operator) and (mod & c.SDL_KMOD_CTRL) == 0 and !command_font_key and action != .release) return 0;
+    if (text_keys == .from_text_input and (printable or keypad_operator) and
+        (mod & c.SDL_KMOD_CTRL) == 0 and !command_font_key and action != .release) return 0;
     if (!printable and mapped_key == .unidentified) return 0;
 
     const has_text = printable or keypad_operator;
@@ -103,8 +123,12 @@ pub fn encodeKeyEvent(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, 
     var text: [1]u8 = undefined;
     if (has_text) {
         text[0] = if (printable) @intCast(key) else if (key == c.SDLK_KP_PLUS) '+' else '-';
-        if ((mod & c.SDL_KMOD_SHIFT) != 0 and std.ascii.isLower(text[0])) {
-            text[0] = std.ascii.toUpper(text[0]);
+        if ((mod & c.SDL_KMOD_SHIFT) != 0) {
+            if (std.ascii.isLower(text[0])) {
+                text[0] = std.ascii.toUpper(text[0]);
+            } else if (text_keys == .typed) {
+                text[0] = usShifted(text[0]);
+            }
         }
     }
     try ghostty_vt.input.encodeKey(&writer, .{
@@ -122,6 +146,37 @@ pub fn encodeKeyEvent(key: c.SDL_Keycode, mod: c.SDL_Keymod, action: KeyAction, 
         .unshifted_codepoint = if (printable) @intCast(key) else if (keypad_operator) text[0] else 0,
     }, options);
     return writer.end;
+}
+
+/// The character the US layout types for `key` with Shift held, for the keys
+/// whose shifted form is not the uppercase letter. SDL reports the unshifted
+/// keycode with a Shift modifier and delivers the shifted text separately; a
+/// typed chord has no such event, so it supplies the text itself.
+fn usShifted(key: u8) u8 {
+    return switch (key) {
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '`' => '~',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        else => key,
+    };
 }
 
 /// Encode functional and control key presses. Layout-dependent text is delivered by SDL_TEXT_INPUT.
