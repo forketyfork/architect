@@ -10,7 +10,13 @@ font size, so it can run against an instance that is in use. Pass --quit to
 finish with `quit_app` (use that only with a throwaway instance).
 
 The helper finds the app through the same environment the app was started
-with: XDG_RUNTIME_DIR when set, otherwise HOME.
+with: XDG_RUNTIME_DIR when set, otherwise HOME. The app and architect-mcp must
+come from the same build: an older installed app rejects the newer operations.
+To check a checkout without touching a running app, start its build under a
+short throwaway HOME and run this script with the same HOME:
+
+    HOME=/tmp/arch-smoke zig-out/bin/architect &
+    HOME=/tmp/arch-smoke python3 scripts/mcp_smoke.py --quit
 """
 import argparse
 import json
@@ -179,7 +185,16 @@ def run_checks(client, args, workdir, cleanup):
     check(len(names) == 19, f"tools/list returns 19 tools ({len(names)})")
 
     print("app state")
-    state = client.call("get_state")
+    try:
+        state = client.call("get_state")
+    except ToolError as err:
+        if err.code == "invalid_request" and "not a supported operation" in str(err):
+            raise AssertionError(
+                "the running Architect app does not know get_state, so it is older than this "
+                "architect-mcp build; start the app built from the same checkout (see the usage "
+                "note) or point HOME / XDG_RUNTIME_DIR at an instance that is"
+            ) from err
+        raise
     instance = state["instance_id"]
     cleanup.instance = instance
     original_font_size = state["font_size"]
@@ -290,7 +305,8 @@ def run_checks(client, args, workdir, cleanup):
         "set_font_size out of range",
         lambda: client.call("set_font_size", instance_id=instance, size=500),
     )
-    check(client.call("show_toast", message="MCP smoke test")["status"] == "shown", "show_toast is accepted")
+    long_toast = "MCP smoke test \U0001F680 " + "wrapping unicode text \u00e9\u00e8\u4e2d\u6587 \U0001F600 " * 6
+    check(client.call("show_toast", message=long_toast)["status"] == "shown", "show_toast accepts long Unicode text")
 
     reader = client.call("show_overlay", instance_id=instance, overlay="reader", session_id=first)
     check(reader["overlays"]["reader"], "reader overlay opens")
