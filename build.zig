@@ -123,9 +123,13 @@ pub fn build(b: *std.Build) void {
         exe_mod.addImport("toml", dep.module("toml"));
     }
 
+    // ghostty-vt's vectorized code crashes with general protection faults when Zig's
+    // self-hosted x86_64 backend (the Debug default there) compiles it; ghostty builds
+    // its own artifacts with LLVM for the same reason.
     const exe = b.addExecutable(.{
         .name = "architect",
         .root_module = exe_mod,
+        .use_llvm = true,
     });
     const mcp_exe = b.addExecutable(.{
         .name = "architect-mcp",
@@ -167,6 +171,7 @@ pub fn build(b: *std.Build) void {
 
     const exe_unit_tests = b.addTest(.{
         .root_module = exe_mod,
+        .use_llvm = true,
     });
     const mcp_unit_tests = b.addTest(.{
         .root_module = mcp_mod,
