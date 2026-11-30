@@ -53,7 +53,7 @@ pub const GetNotifySocketPathError = std.mem.Allocator.Error;
 pub fn getNotifySocketPath(allocator: std.mem.Allocator) GetNotifySocketPathError![:0]u8 {
     const base = env.get("XDG_RUNTIME_DIR") orelse "/tmp";
     const pid = std.c.getpid();
-    const socket_name = try std.fmt.allocPrint(allocator, "architect_notify_{d}.sock", .{pid});
+    const socket_name = try allocator.print("architect_notify_{d}.sock", .{pid});
     defer allocator.free(socket_name);
     return try std.fs.path.joinZ(allocator, &[_][]const u8{ base, socket_name });
 }

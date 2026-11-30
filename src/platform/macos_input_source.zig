@@ -1,7 +1,7 @@
 // zwanzig-disable: identifier-style
 const builtin = @import("builtin");
 
-const is_macos = builtin.os.tag == .macos;
+const is_macos = builtin.target.os.tag == .macos;
 
 /// Hand-written bindings for the handful of Carbon/CoreFoundation/Objective-C
 /// runtime symbols this file needs, verified against the real macOS SDK

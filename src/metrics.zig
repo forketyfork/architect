@@ -17,7 +17,7 @@ pub const MetricKind = enum(u8) {
     cache_partial_refreshes,
 };
 
-const metric_count = @typeInfo(MetricKind).@"enum".fields.len;
+const metric_count = @typeInfo(MetricKind).@"enum".field_names.len;
 
 pub const Metrics = struct {
     values: [metric_count]u64,
@@ -26,22 +26,22 @@ pub const Metrics = struct {
 
     pub fn init() Metrics {
         return .{
-            .values = [_]u64{0} ** metric_count,
-            .prev_values = [_]u64{0} ** metric_count,
+            .values = @splat(0),
+            .prev_values = @splat(0),
             .last_sample_ms = 0,
         };
     }
 
     pub fn increment(self: *Metrics, kind: MetricKind) void {
-        self.values[@intFromEnum(kind)] +%= 1;
+        self.values[@backingInt(kind)] +%= 1;
     }
 
     pub fn set(self: *Metrics, kind: MetricKind, value: u64) void {
-        self.values[@intFromEnum(kind)] = value;
+        self.values[@backingInt(kind)] = value;
     }
 
     pub fn get(self: *const Metrics, kind: MetricKind) u64 {
-        return self.values[@intFromEnum(kind)];
+        return self.values[@backingInt(kind)];
     }
 
     /// Returns elapsed time since last sample. Call getRate() after this,
@@ -59,7 +59,7 @@ pub const Metrics = struct {
 
     pub fn getRate(self: *const Metrics, kind: MetricKind, elapsed_ms: i64) f64 {
         if (elapsed_ms <= 0) return 0.0;
-        const idx = @intFromEnum(kind);
+        const idx = @backingInt(kind);
         const delta = self.values[idx] -% self.prev_values[idx];
         return @as(f64, @floatFromInt(delta)) / (@as(f64, @floatFromInt(elapsed_ms)) / 1000.0);
     }
@@ -95,8 +95,8 @@ test "Metrics.set" {
 test "Metrics.getRate" {
     var m = Metrics.init();
     m.last_sample_ms = 0;
-    m.prev_values = [_]u64{0} ** metric_count;
-    m.values[@intFromEnum(MetricKind.glyph_cache_hits)] = 10;
+    m.prev_values = @splat(0);
+    m.values[@backingInt(MetricKind.glyph_cache_hits)] = 10;
     const rate = m.getRate(.glyph_cache_hits, 1000);
     try std.testing.expectApproxEqAbs(@as(f64, 10.0), rate, 0.001);
 }

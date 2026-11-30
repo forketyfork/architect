@@ -10,11 +10,11 @@ const pty_mod = @import("../pty.zig");
 const colors_mod = @import("../colors.zig");
 const metrics_mod = @import("../metrics.zig");
 const fs = std.fs;
-const cwd_mod = if (builtin.os.tag == .macos) @import("../cwd.zig") else struct {};
+const cwd_mod = if (builtin.target.os.tag == .macos) @import("../cwd.zig") else struct {};
 const vt_stream = @import("../vt_stream.zig");
 const pty_reader_mod = @import("pty_reader.zig");
 const posix_util = @import("../posix_util.zig");
-const mac = if (builtin.os.tag == .macos)
+const mac = if (builtin.target.os.tag == .macos)
     @import("c_sysctl")
 else
     struct {};
@@ -85,7 +85,7 @@ var next_session_id = std.atomic.Value(usize).init(0);
 /// ghostty upgrades; sizing from the type keeps this correct.
 pub fn anyDirtyBit(dirty: anytype) bool {
     const T = @TypeOf(dirty);
-    const int_type = std.meta.Int(.unsigned, @bitSizeOf(T));
+    const int_type = @Int(.unsigned, @bitSizeOf(T));
     return @as(int_type, @bitCast(dirty)) != 0;
 }
 
@@ -246,6 +246,7 @@ pub const SessionState = struct {
 
     pub const InitError = shell_mod.Shell.SpawnError || MakeNonBlockingError || error{
         DivisionByZero,
+        InvalidValue,
         GraphemeAllocOutOfMemory,
         GraphemeMapOutOfMemory,
         HyperlinkMapOutOfMemory,
@@ -276,7 +277,7 @@ pub const SessionState = struct {
         theme: colors_mod.Theme,
         reader: ?*pty_reader_mod.PtyReader,
     ) InitError!SessionState {
-        const session_id_buf = [_:0]u8{0} ** session_id_buf_len;
+        const session_id_buf: [session_id_buf_len:0]u8 = @splat(0);
 
         return SessionState{
             .slot_index = slot_index,
@@ -329,13 +330,20 @@ pub const SessionState = struct {
             }
         }
 
+        var colors = try terminalColorsFromTheme(self.allocator, self.theme);
+        // The terminal takes ownership of the palette only when init succeeds.
+        var colors_owned = true;
+        errdefer {
+            if (colors_owned) colors.palette.deinit(self.allocator);
+        }
         var terminal = try ghostty_vt.Terminal.init(self.io, self.allocator, .{
             .cols = self.pty_size.ws_col,
             .rows = self.pty_size.ws_row,
             .max_scrollback_bytes = 10_000_000,
             .default_modes = .{ .grapheme_cluster = true },
-            .colors = terminalColorsFromTheme(self.theme),
+            .colors = colors,
         });
+        colors_owned = false;
         var terminal_owned = true;
         errdefer {
             if (terminal_owned) terminal.deinit(self.allocator);
@@ -856,7 +864,7 @@ pub const SessionState = struct {
     }
 
     pub fn updateCwd(self: *SessionState, current_time: i64) void {
-        if (builtin.os.tag != .macos) return;
+        if (builtin.target.os.tag != .macos) return;
 
         if (!self.spawned or self.dead) return;
 
@@ -947,7 +955,7 @@ pub const SessionState = struct {
         // Linux answers for the slave through the master. Asking the slave
         // itself fails there with ENOTTY, because it is not this process's
         // controlling terminal.
-        if (builtin.os.tag == .linux) {
+        if (builtin.target.os.tag == .linux) {
             const fg_pgrp = tcgetpgrp(shell.pty.master);
             return if (fg_pgrp > 0) @intCast(fg_pgrp) else null;
         }
@@ -996,7 +1004,7 @@ pub const SessionState = struct {
     /// Returns the AgentKind of the foreground process if it is a known AI agent.
     /// macOS only; always returns null on other platforms.
     pub fn detectForegroundAgent(self: *const SessionState) ?AgentKind {
-        if (builtin.os.tag != .macos) return null;
+        if (builtin.target.os.tag != .macos) return null;
         if (!self.spawned or self.dead) return null;
 
         const fg_pgrp = self.foregroundProgramPid() orelse {
@@ -1027,7 +1035,7 @@ pub const SessionState = struct {
     }
 };
 
-fn terminalColorsFromTheme(theme: colors_mod.Theme) ghostty_vt.Terminal.Colors {
+fn terminalColorsFromTheme(allocator: std.mem.Allocator, theme: colors_mod.Theme) std.mem.Allocator.Error!ghostty_vt.Terminal.Colors {
     var palette = ghostty_vt.color.default;
     for (theme.palette, 0..) |entry, idx| {
         palette[idx] = .{
@@ -1049,14 +1057,14 @@ fn terminalColorsFromTheme(theme: colors_mod.Theme) ghostty_vt.Terminal.Colors {
             .b = theme.foreground.b,
         }),
         .cursor = .unset,
-        .palette = .init(palette),
+        .palette = try .init(allocator, palette),
     };
 }
 
 /// Returns the AgentKind for a given PID by inspecting its process name via sysctl.
 /// Falls back to KERN_PROCARGS2 for Node.js wrappers.
 fn detectAgentByPid(pid: posix.pid_t) ?AgentKind {
-    if (builtin.os.tag != .macos) return null;
+    if (builtin.target.os.tag != .macos) return null;
     var comm_buf: [32]u8 = undefined;
     const comm = readProcessComm(pid, &comm_buf) orelse {
         log.debug("detectAgentByPid: failed to read p_comm for pid={d}", .{pid});
@@ -1090,7 +1098,7 @@ fn detectAgentByPid(pid: posix.pid_t) ?AgentKind {
 /// process group, so the shell stays "foreground" by PID. The process name
 /// still tells: it follows the executable, not the original shell.
 fn shellImageReplaced(pid: posix.pid_t, shell_path: []const u8) bool {
-    if (builtin.os.tag != .macos) return false;
+    if (builtin.target.os.tag != .macos) return false;
     var comm_buf: [32]u8 = undefined;
     const comm = readProcessComm(pid, &comm_buf) orelse return false;
     return !commNamesShell(comm, shell_path);
@@ -1105,14 +1113,14 @@ fn commNamesShell(comm: []const u8, shell_path: []const u8) bool {
 }
 
 fn oscFallbackEligible(pid: posix.pid_t) bool {
-    if (builtin.os.tag != .macos) return false;
+    if (builtin.target.os.tag != .macos) return false;
     var comm_buf: [32]u8 = undefined;
     const comm = readProcessComm(pid, &comm_buf) orelse return false;
     return std.mem.eql(u8, comm, "node");
 }
 
 fn readProcessComm(pid: posix.pid_t, dest: []u8) ?[]const u8 {
-    if (builtin.os.tag != .macos) return null;
+    if (builtin.target.os.tag != .macos) return null;
     const mib = [_]c_int{ mac.CTL_KERN, mac.KERN_PROC, mac.KERN_PROC_PID, pid };
     var info: mac.kinfo_proc = undefined;
     var size: usize = @sizeOf(mac.kinfo_proc);
@@ -1127,7 +1135,7 @@ fn readProcessComm(pid: posix.pid_t, dest: []u8) ?[]const u8 {
 
 /// Reads KERN_PROCARGS2 for a process and delegates to parseArgv.
 fn detectAgentFromArgv(pid: posix.pid_t) ?AgentKind {
-    if (builtin.os.tag != .macos) return null;
+    if (builtin.target.os.tag != .macos) return null;
     const mib = [_]c_int{ mac.CTL_KERN, mac.KERN_PROCARGS2, pid };
     var buf: [4096]u8 = undefined;
     var size: usize = buf.len;
@@ -1155,7 +1163,7 @@ fn scanOsc1Agent(data: []const u8) ?AgentKind {
 }
 
 fn basenameForDisplay(path: []const u8) []const u8 {
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         return cwd_mod.getBasename(path);
     }
     return fs.path.basename(path);
@@ -1166,7 +1174,7 @@ fn sliceToZ(input: [:0]const u8) []const u8 {
 }
 
 fn getForegroundPgrp(child_pid: posix.pid_t) ?posix.pid_t {
-    if (builtin.os.tag != .macos) return null;
+    if (builtin.target.os.tag != .macos) return null;
     const mib = [_]c_int{ mac.CTL_KERN, mac.KERN_PROC, mac.KERN_PROC_PID, child_pid };
     var info: mac.kinfo_proc = undefined;
     var size: usize = @sizeOf(mac.kinfo_proc);
@@ -1487,7 +1495,7 @@ test "despawn keeps active wait context alive until callback reclaims it" {
         .pid = 1,
         .completion = .{},
     };
-    wait_ctx.completion.flags.state = @enumFromInt(1);
+    wait_ctx.completion.flags.state = @fromBackingInt(@intCast(1));
 
     session.process_wait_ctx = wait_ctx;
     session.despawn(allocator);
@@ -1695,7 +1703,7 @@ test "parseArgv matches agent name in argv[1] (Node.js wrapper)" {
     // Layout: [argc i32][exec_path\0][argv0\0][argv1\0]
     const build = struct {
         fn blob(argc: i32, exec: []const u8, argv0: []const u8, argv1: []const u8) [512]u8 {
-            var buf = [_]u8{0} ** 512;
+            var buf: [512]u8 = @splat(0);
             std.mem.writeInt(i32, buf[0..4], argc, .little);
             var pos: usize = 4;
             @memcpy(buf[pos..][0..exec.len], exec);
@@ -1705,6 +1713,8 @@ test "parseArgv matches agent name in argv[1] (Node.js wrapper)" {
             pos += argv0.len;
             pos += 1; // null after argv0
             @memcpy(buf[pos..][0..argv1.len], argv1);
+            // The array is returned by value; zwanzig reports every by-value array return as a stack escape.
+            // zwanzig-disable-next-line: stack-escape-engine
             return buf;
         }
     };
@@ -1730,13 +1740,15 @@ test "parseArgv matches agent name in exec_path (bundled runtime)" {
     // agent name only appears in the full executable path, not in argv[1].
     const build = struct {
         fn blob(argc: i32, exec: []const u8, argv0: []const u8) [512]u8 {
-            var buf = [_]u8{0} ** 512;
+            var buf: [512]u8 = @splat(0);
             std.mem.writeInt(i32, buf[0..4], argc, .little);
             var pos: usize = 4;
             @memcpy(buf[pos..][0..exec.len], exec);
             pos += exec.len;
             pos += 1;
             @memcpy(buf[pos..][0..argv0.len], argv0);
+            // The array is returned by value; zwanzig reports every by-value array return as a stack escape.
+            // zwanzig-disable-next-line: stack-escape-engine
             return buf;
         }
     };
@@ -1854,7 +1866,7 @@ test "commNamesShell compares the executable name, truncated like p_comm" {
 }
 
 test "a program that replaced the shell through exec counts as a foreground process" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    if (builtin.target.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const size = pty_mod.winsize{ .ws_row = 24, .ws_col = 80, .ws_xpixel = 0, .ws_ypixel = 0 };
     var session = try SessionState.init(allocator, std.testing.io, 0, "/bin/sh", size, "sock", colors_mod.Theme.default(), null);

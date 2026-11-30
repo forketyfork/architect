@@ -8,7 +8,7 @@ const log = std.log.scoped(.pr_dropdown);
 pub const gh_output_log_preview_limit: usize = 2 * 1024;
 
 const ResolveExecutableError = std.Io.Dir.AccessError || std.Io.Dir.StatFileError || std.Io.Dir.RealPathFileAllocError;
-const known_gh_paths: []const []const u8 = if (builtin.os.tag == .macos)
+const known_gh_paths: []const []const u8 = if (builtin.target.os.tag == .macos)
     &.{ "/opt/homebrew/bin/gh", "/usr/local/bin/gh" }
 else
     &.{};
@@ -236,7 +236,7 @@ test "gh resolver reports no executable when PATH and known locations are empty"
 }
 
 test "gh resolver skips inaccessible PATH and known candidates" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -348,7 +348,7 @@ pub fn formatGhOutputPreview(bytes: []const u8, buffer: []u8) GhOutputPreview {
 }
 
 fn buildFetchError(allocator: std.mem.Allocator, comptime fmt: []const u8, args: anytype) model.FetchResult {
-    const message = std.fmt.allocPrint(allocator, fmt, args) catch |err| blk: {
+    const message = allocator.print(fmt, args) catch |err| blk: {
         log.warn("failed to allocate PR fetch error message: {}", .{err});
         break :blk null;
     };

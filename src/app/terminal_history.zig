@@ -157,9 +157,9 @@ fn matchUuidAt(text: []const u8, start: usize) ?[]const u8 {
 /// Caller owns the returned slice and must free it.
 pub fn buildResumeCommand(allocator: std.mem.Allocator, agent_kind: AgentKind, session_id: []const u8) ![]u8 {
     return switch (agent_kind) {
-        .claude => std.fmt.allocPrint(allocator, "claude --resume {s}\n", .{session_id}),
-        .codex => std.fmt.allocPrint(allocator, "codex resume {s}\n", .{session_id}),
-        .gemini => std.fmt.allocPrint(allocator, "gemini --resume {s}\n", .{session_id}),
+        .claude => allocator.print("claude --resume {s}\n", .{session_id}),
+        .codex => allocator.print("codex resume {s}\n", .{session_id}),
+        .gemini => allocator.print("gemini --resume {s}\n", .{session_id}),
     };
 }
 

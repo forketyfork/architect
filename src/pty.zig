@@ -15,7 +15,7 @@ pub const winsize = extern struct {
     ws_ypixel: u16 = 600,
 };
 
-pub const Pty = switch (builtin.os.tag) {
+pub const Pty = switch (builtin.target.os.tag) {
     .macos, .linux => PosixPty,
     else => @compileError("Unsupported platform for PTY"),
 };
@@ -30,9 +30,9 @@ const PosixPty = struct {
 
     pub const Fd = posix.fd_t;
 
-    const TIOCSCTTY = if (builtin.os.tag == .macos) 536900705 else c.TIOCSCTTY;
-    const TIOCSWINSZ = if (builtin.os.tag == .macos) 2148037735 else c.TIOCSWINSZ;
-    const TIOCGWINSZ = if (builtin.os.tag == .macos) 1074295912 else c.TIOCGWINSZ;
+    const TIOCSCTTY = if (builtin.target.os.tag == .macos) 536900705 else c.TIOCSCTTY;
+    const TIOCSWINSZ = if (builtin.target.os.tag == .macos) 2148037735 else c.TIOCSWINSZ;
+    const TIOCGWINSZ = if (builtin.target.os.tag == .macos) 1074295912 else c.TIOCGWINSZ;
     extern "c" fn setsid() std.c.pid_t;
     const c = @import("c_pty");
 

@@ -16,7 +16,7 @@ pub const FontPaths = struct {
     io: std.Io,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, font_family: ?[]const u8) !FontPaths {
-        if (builtin.os.tag != .macos) {
+        if (builtin.target.os.tag != .macos) {
             log.err("Only macOS is supported", .{});
             return error.UnsupportedPlatform;
         }
@@ -43,11 +43,11 @@ pub const FontPaths = struct {
         } else |_| {
             if (regular_is_ttc) {
                 log.info("Using TTC file for Bold variant: {s}", .{paths.regular});
-                paths.bold = try allocator.dupeZ(u8, paths.regular);
+                paths.bold = try allocator.dupeSentinel(u8, paths.regular, 0);
             } else if (font_family != null and !std.mem.eql(u8, selected_family, default_font_family)) {
-                paths.bold = findSystemFont(allocator, io, default_font_family, "Bold") catch try allocator.dupeZ(u8, paths.regular);
+                paths.bold = findSystemFont(allocator, io, default_font_family, "Bold") catch try allocator.dupeSentinel(u8, paths.regular, 0);
             } else {
-                paths.bold = try allocator.dupeZ(u8, paths.regular);
+                paths.bold = try allocator.dupeSentinel(u8, paths.regular, 0);
             }
         }
 
@@ -56,11 +56,11 @@ pub const FontPaths = struct {
         } else |_| {
             if (regular_is_ttc) {
                 log.info("Using TTC file for Italic variant: {s}", .{paths.regular});
-                paths.italic = try allocator.dupeZ(u8, paths.regular);
+                paths.italic = try allocator.dupeSentinel(u8, paths.regular, 0);
             } else if (font_family != null and !std.mem.eql(u8, selected_family, default_font_family)) {
-                paths.italic = findSystemFont(allocator, io, default_font_family, "Italic") catch try allocator.dupeZ(u8, paths.regular);
+                paths.italic = findSystemFont(allocator, io, default_font_family, "Italic") catch try allocator.dupeSentinel(u8, paths.regular, 0);
             } else {
-                paths.italic = try allocator.dupeZ(u8, paths.regular);
+                paths.italic = try allocator.dupeSentinel(u8, paths.regular, 0);
             }
         }
 
@@ -69,21 +69,21 @@ pub const FontPaths = struct {
         } else |_| {
             if (regular_is_ttc) {
                 log.info("Using TTC file for BoldItalic variant: {s}", .{paths.regular});
-                paths.bold_italic = try allocator.dupeZ(u8, paths.regular);
+                paths.bold_italic = try allocator.dupeSentinel(u8, paths.regular, 0);
             } else if (font_family != null and !std.mem.eql(u8, selected_family, default_font_family)) {
-                paths.bold_italic = findSystemFont(allocator, io, default_font_family, "BoldItalic") catch try allocator.dupeZ(u8, paths.regular);
+                paths.bold_italic = findSystemFont(allocator, io, default_font_family, "BoldItalic") catch try allocator.dupeSentinel(u8, paths.regular, 0);
             } else {
-                paths.bold_italic = try allocator.dupeZ(u8, paths.regular);
+                paths.bold_italic = try allocator.dupeSentinel(u8, paths.regular, 0);
             }
         }
 
-        paths.symbol_fallback = try allocator.dupeZ(u8, "/System/Library/Fonts/Supplemental/Arial Unicode.ttf");
+        paths.symbol_fallback = try allocator.dupeSentinel(u8, "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0);
         const stix_path = "/System/Library/Fonts/Supplemental/STIXTwoMath.otf";
         paths.symbol_fallback_secondary = if (std.Io.Dir.accessAbsolute(io, stix_path, .{})) |_|
-            try allocator.dupeZ(u8, stix_path)
+            try allocator.dupeSentinel(u8, stix_path, 0)
         else |_|
             null;
-        paths.emoji_fallback = try allocator.dupeZ(u8, "/System/Library/Fonts/Apple Color Emoji.ttc");
+        paths.emoji_fallback = try allocator.dupeSentinel(u8, "/System/Library/Fonts/Apple Color Emoji.ttc", 0);
 
         return paths;
     }
@@ -123,7 +123,7 @@ fn findSystemFont(allocator: std.mem.Allocator, io: std.Io, font_family: []const
     }
 
     if (home) |h| {
-        const user_fonts_dir = try std.fmt.allocPrint(allocator, "{s}/Library/Fonts", .{h});
+        const user_fonts_dir = try allocator.print("{s}/Library/Fonts", .{h});
         defer allocator.free(user_fonts_dir);
 
         if (searchFontInDirectory(allocator, io, user_fonts_dir, font_family, style_suffix)) |path| {
@@ -139,7 +139,7 @@ fn searchFontInDirectory(allocator: std.mem.Allocator, io: std.Io, dir_path: []c
     const extensions = [_][]const u8{ "otf", "ttf", "ttc" };
 
     for (extensions) |ext| {
-        const font_path = try std.fmt.allocPrint(allocator, "{s}/{s}-{s}.{s}", .{ dir_path, font_family, style_suffix, ext });
+        const font_path = try allocator.print("{s}/{s}-{s}.{s}", .{ dir_path, font_family, style_suffix, ext });
         defer allocator.free(font_path);
 
         std.Io.Dir.accessAbsolute(io, font_path, .{}) catch |err| {
@@ -147,11 +147,11 @@ fn searchFontInDirectory(allocator: std.mem.Allocator, io: std.Io, dir_path: []c
             continue;
         };
         log.info("Found font: {s}", .{font_path});
-        return allocator.dupeZ(u8, font_path);
+        return allocator.dupeSentinel(u8, font_path, 0);
     }
 
     for (extensions) |ext| {
-        const font_path = try std.fmt.allocPrint(allocator, "{s}/{s}{s}.{s}", .{ dir_path, font_family, style_suffix, ext });
+        const font_path = try allocator.print("{s}/{s}{s}.{s}", .{ dir_path, font_family, style_suffix, ext });
         defer allocator.free(font_path);
 
         std.Io.Dir.accessAbsolute(io, font_path, .{}) catch |err| {
@@ -159,12 +159,12 @@ fn searchFontInDirectory(allocator: std.mem.Allocator, io: std.Io, dir_path: []c
             continue;
         };
         log.info("Found font: {s}", .{font_path});
-        return allocator.dupeZ(u8, font_path);
+        return allocator.dupeSentinel(u8, font_path, 0);
     }
 
     if (std.mem.eql(u8, style_suffix, "Regular")) {
         for (extensions) |ext| {
-            const font_path = try std.fmt.allocPrint(allocator, "{s}/{s}.{s}", .{ dir_path, font_family, ext });
+            const font_path = try allocator.print("{s}/{s}.{s}", .{ dir_path, font_family, ext });
             defer allocator.free(font_path);
 
             std.Io.Dir.accessAbsolute(io, font_path, .{}) catch |err| {
@@ -172,15 +172,15 @@ fn searchFontInDirectory(allocator: std.mem.Allocator, io: std.Io, dir_path: []c
                 continue;
             };
             log.info("Found font: {s}", .{font_path});
-            return allocator.dupeZ(u8, font_path);
+            return allocator.dupeSentinel(u8, font_path, 0);
         }
     }
 
-    const ttc_path = try std.fmt.allocPrint(allocator, "{s}/{s}.ttc", .{ dir_path, font_family });
+    const ttc_path = try allocator.print("{s}/{s}.ttc", .{ dir_path, font_family });
     defer allocator.free(ttc_path);
     if (std.Io.Dir.accessAbsolute(io, ttc_path, .{})) {
         log.info("Found TTC file containing {s} variant: {s}", .{ style_suffix, ttc_path });
-        return allocator.dupeZ(u8, ttc_path);
+        return allocator.dupeSentinel(u8, ttc_path, 0);
     } else |_| {}
 
     log.info("Recursively searching {s} for {s} {s}", .{ dir_path, font_family, style_suffix });
@@ -211,16 +211,16 @@ fn searchFontInDirectory(allocator: std.mem.Allocator, io: std.Io, dir_path: []c
         if (!has_valid_ext) continue;
 
         const matches = blk: {
-            const pattern1 = try std.fmt.allocPrint(allocator, "{s}-{s}.", .{ font_family, style_suffix });
+            const pattern1 = try allocator.print("{s}-{s}.", .{ font_family, style_suffix });
             defer allocator.free(pattern1);
             if (std.mem.indexOf(u8, basename, pattern1)) |_| break :blk true;
 
-            const pattern2 = try std.fmt.allocPrint(allocator, "{s}{s}.", .{ font_family, style_suffix });
+            const pattern2 = try allocator.print("{s}{s}.", .{ font_family, style_suffix });
             defer allocator.free(pattern2);
             if (std.mem.indexOf(u8, basename, pattern2)) |_| break :blk true;
 
             if (std.mem.eql(u8, style_suffix, "Regular")) {
-                const pattern3 = try std.fmt.allocPrint(allocator, "{s}.", .{font_family});
+                const pattern3 = try allocator.print("{s}.", .{font_family});
                 defer allocator.free(pattern3);
                 if (std.mem.indexOf(u8, basename, pattern3)) |_| {
                     const has_style_marker = std.mem.indexOf(u8, basename, "-") orelse std.mem.indexOf(u8, basename, "Bold") orelse std.mem.indexOf(u8, basename, "Italic") orelse std.mem.indexOf(u8, basename, "Light") orelse std.mem.indexOf(u8, basename, "Medium");
@@ -232,19 +232,19 @@ fn searchFontInDirectory(allocator: std.mem.Allocator, io: std.Io, dir_path: []c
         };
 
         if (matches) {
-            const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, entry.path });
+            const full_path = try allocator.print("{s}/{s}", .{ dir_path, entry.path });
             defer allocator.free(full_path);
             log.info("Found font via recursive search: {s}", .{full_path});
-            return allocator.dupeZ(u8, full_path);
+            return allocator.dupeSentinel(u8, full_path, 0);
         }
 
         if (std.mem.endsWith(u8, basename, ".ttc")) {
             const ttc_name_end = basename.len - 4;
             if (std.mem.eql(u8, basename[0..ttc_name_end], font_family)) {
-                const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, entry.path });
+                const full_path = try allocator.print("{s}/{s}", .{ dir_path, entry.path });
                 defer allocator.free(full_path);
                 log.info("Found TTC file via recursive search containing {s} variant: {s}", .{ style_suffix, full_path });
-                return allocator.dupeZ(u8, full_path);
+                return allocator.dupeSentinel(u8, full_path, 0);
             }
         }
     } else |err| {

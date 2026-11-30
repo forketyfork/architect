@@ -204,12 +204,12 @@ pub const DiffOverlayComponent = struct {
     const agent_dropdown_width: c_int = 140;
     const send_button_width: c_int = 110;
     const send_button_height: c_int = 26;
-    const agent_kind_count: usize = @typeInfo(session_state.AgentKind).@"enum".fields.len;
+    const agent_kind_count: usize = @typeInfo(session_state.AgentKind).@"enum".field_names.len;
     const agent_dropdown_item_count: usize = 1 + agent_kind_count;
     const agent_dropdown_items: [agent_dropdown_item_count][]const u8 = blk: {
         var items: [agent_dropdown_item_count][]const u8 = undefined;
         items[0] = "Paste directly";
-        for (0..agent_kind_count) |i| items[i + 1] = @as(session_state.AgentKind, @enumFromInt(i)).name();
+        for (0..agent_kind_count) |i| items[i + 1] = @as(session_state.AgentKind, @fromBackingInt(@intCast(i))).name();
         break :blk items;
     };
 
@@ -1782,7 +1782,7 @@ pub const DiffOverlayComponent = struct {
 
         const max_len: usize = 120;
         if (prefix.len + 3 + base.len <= max_len) {
-            return std.fmt.allocPrint(self.allocator, "{s} - {s}", .{ prefix, base });
+            return self.allocator.print("{s} - {s}", .{ prefix, base });
         }
 
         if (max_len <= prefix.len + 3) {
@@ -1791,7 +1791,7 @@ pub const DiffOverlayComponent = struct {
 
         const tail_len = max_len - prefix.len - 3;
         const tail = base[base.len - tail_len ..];
-        return std.fmt.allocPrint(self.allocator, "{s} - ...{s}", .{ prefix, tail });
+        return self.allocator.print("{s} - ...{s}", .{ prefix, tail });
     }
 
     fn makeTextTexture(
@@ -3716,7 +3716,7 @@ test "diff overlay builds line textures only for rows it draws" {
         .foreground = base,
         .selection = base,
         .accent = base,
-        .palette = [_]c.SDL_Color{base} ** 16,
+        .palette = @splat(base),
     };
     var host = testUiHost();
     host.theme = &theme;

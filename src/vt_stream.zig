@@ -278,7 +278,7 @@ fn formatKittyQueryResponse(buf: []u8, flags: u5) error{NoSpaceLeft}![]u8 {
 }
 
 fn formatModeReportResponse(buf: []u8, mode: ghostty_vt.Mode, enabled: bool) error{NoSpaceLeft}![]u8 {
-    const tag: ghostty_vt.modes.ModeTag = @bitCast(@intFromEnum(mode));
+    const tag: ghostty_vt.modes.ModeTag = @bitCast(@backingInt(mode));
     const code: u8 = if (enabled) 1 else 2;
     return std.fmt.bufPrint(buf, "\x1b[{s}{d};{d}$y", .{
         if (tag.ansi) "" else "?",
@@ -317,7 +317,7 @@ fn formatOscColorQueryResponse(
         .dynamic => |dynamic| std.fmt.bufPrint(
             buf,
             "\x1b]{d};rgb:{x:0>4}/{x:0>4}/{x:0>4}{s}",
-            .{ @intFromEnum(dynamic), red, green, blue, terminator.string() },
+            .{ @backingInt(dynamic), red, green, blue, terminator.string() },
         ),
         .special => unreachable,
     };
@@ -527,16 +527,9 @@ test "stream answers unknown mode report queries" {
     const private_len = try std.posix.read(pipe_fds[0], &buf);
     try std.testing.expectEqualSlices(u8, "\x1b[?9999;0$y", buf[0..private_len]);
 
-    // ghostty 1.3.1 only dispatches DECRQM for the DEC form (`?$p`); the ANSI
-    // form (`$p`) is dropped by the parser before reaching the handler, so no
-    // response is written. Verify via a non-blocking read instead of hanging
-    // on a reply that can never arrive.
-    const flags = try posix_util.fcntl(pipe_fds[0], std.posix.F.GETFL, 0);
-    var o_flags: std.posix.O = @bitCast(@as(u32, @intCast(flags)));
-    o_flags.NONBLOCK = true;
-    _ = try posix_util.fcntl(pipe_fds[0], std.posix.F.SETFL, @as(u32, @bitCast(o_flags)));
     stream.nextSlice("\x1b[9999$p");
-    try std.testing.expectError(error.WouldBlock, std.posix.read(pipe_fds[0], &buf));
+    const ansi_len = try std.posix.read(pipe_fds[0], &buf);
+    try std.testing.expectEqualSlices(u8, "\x1b[9999;0$y", buf[0..ansi_len]);
 }
 
 test "stream answers OSC 4 palette queries with the current terminal palette" {
@@ -552,7 +545,7 @@ test "stream answers OSC 4 palette queries with the current terminal palette" {
             .background = .init(.{ .r = 0x12, .g = 0x34, .b = 0x56 }),
             .foreground = .init(.{ .r = 0xab, .g = 0xcd, .b = 0xef }),
             .cursor = .unset,
-            .palette = .init(palette),
+            .palette = try .init(allocator, palette),
         },
     });
     defer terminal.deinit(allocator);

@@ -378,7 +378,7 @@ fn writeJsonRpcError(
     try json.objectField("error");
     try json.beginObject();
     try json.objectField("code");
-    try json.write(@intFromEnum(code));
+    try json.write(@backingInt(code));
     try json.objectField("message");
     try json.write(message);
     try json.endObject();
@@ -615,7 +615,7 @@ test "tools/call returns an app-not-running result without aborting" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
-    const runtime_dir_name = try std.fmt.allocPrint(allocator, ".tmp/mcp_runtime_{d}", .{std.c.getpid()});
+    const runtime_dir_name = try allocator.print(".tmp/mcp_runtime_{d}", .{std.c.getpid()});
     defer allocator.free(runtime_dir_name);
     std.Io.Dir.cwd().createDirPath(io, runtime_dir_name) catch |err| switch (err) {
         error.PathAlreadyExists => {},

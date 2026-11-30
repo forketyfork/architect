@@ -112,7 +112,7 @@ test {
 
     // cwd.zig guards itself with a top-level @compileError on non-macOS
     // platforms, so it can only be referenced where it can compile.
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         _ = @import("cwd.zig");
     }
 }

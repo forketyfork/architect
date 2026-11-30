@@ -1752,7 +1752,8 @@ test "reader content stays a snapshot while the terminal updates" {
 }
 
 test "table cell line count measures codepoints, not bytes" {
-    const rule = "─" ** 30;
+    const rule_buf: [30][3]u8 = @splat("─".*);
+    const rule: []const u8 = @ptrCast(&rule_buf);
     try std.testing.expectEqual(@as(usize, 3), ReaderOverlayComponent.wrappedLineCount(rule, 10));
     try std.testing.expectEqual(@as(usize, 2), ReaderOverlayComponent.wrappedLineCount("héllo wörld", 6));
 }

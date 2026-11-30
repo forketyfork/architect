@@ -18,10 +18,10 @@ const UiComponent = @import("../component.zig").UiComponent;
 const log = std.log.scoped(.selection_agent_overlay);
 
 const AgentKind = session_state.AgentKind;
-const agent_count: usize = @typeInfo(AgentKind).@"enum".fields.len;
+const agent_count: usize = @typeInfo(AgentKind).@"enum".field_names.len;
 const agent_items: [agent_count][]const u8 = blk: {
     var items: [agent_count][]const u8 = undefined;
-    for (0..agent_count) |i| items[i] = @as(AgentKind, @enumFromInt(i)).name();
+    for (0..agent_count) |i| items[i] = @as(AgentKind, @fromBackingInt(@intCast(i))).name();
     break :blk items;
 };
 const modal_width: c_int = 760;
@@ -46,7 +46,7 @@ const context_texture_overscan_lines: usize = 2;
 const TextTexture = text_render.TextTex;
 
 fn agentKindAt(index: usize) AgentKind {
-    return @enumFromInt(index);
+    return @fromBackingInt(@intCast(index));
 }
 
 const PromptLine = struct {
@@ -1116,7 +1116,7 @@ fn destroyContextLineTexture(line: *ContextLine) void {
 }
 
 pub fn formatAgentPrompt(allocator: std.mem.Allocator, input: []const u8, selected_text: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{s}\n\n<selection>\n{s}\n</selection>\n", .{ input, selected_text });
+    return allocator.print("{s}\n\n<selection>\n{s}\n</selection>\n", .{ input, selected_text });
 }
 
 test "formatAgentPrompt wraps the selected terminal context in selection tags" {

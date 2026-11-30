@@ -669,7 +669,7 @@ pub const WorktreeOverlayComponent = struct {
         }
         const home = env.get("HOME") orelse return self.allocator.dupe(u8, abs);
         if (std.mem.startsWith(u8, abs, home) and abs.len > home.len and abs[home.len] == '/') {
-            return std.fmt.allocPrint(self.allocator, "~{s}", .{abs[home.len..]});
+            return self.allocator.print("~{s}", .{abs[home.len..]});
         }
         return self.allocator.dupe(u8, abs);
     }
@@ -1773,7 +1773,7 @@ pub const WorktreeOverlayComponent = struct {
 
 test "createModalInputStyle uses the active theme colors" {
     const base = c.SDL_Color{ .r = 0, .g = 0, .b = 0, .a = 255 };
-    const palette = [_]c.SDL_Color{base} ** 16;
+    const palette: [16]c.SDL_Color = @splat(base);
     const theme = colors.Theme{
         .background = .{ .r = 1, .g = 2, .b = 3, .a = 255 },
         .foreground = .{ .r = 4, .g = 5, .b = 6, .a = 255 },

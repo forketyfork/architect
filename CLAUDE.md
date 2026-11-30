@@ -6,14 +6,14 @@
 
 **Name:** Architect
 **Description:** A terminal multiplexer and AI-assisted coding environment built on SDL3 and Zig. Architect lets developers run multiple terminal sessions in a tiled layout, annotate diffs, and integrate Claude agents directly into their workflow.
-**Stack:** Zig 0.16, SDL3, ghostty-vt (terminal emulation), Nix dev shell, `just` task runner
+**Stack:** Zig 0.17, SDL3, ghostty-vt (terminal emulation), Nix dev shell, `just` task runner
 **Status:** Active development
 
 ## Build & Run
 
 ```bash
 # Worktree bootstrap (run in a fresh worktree)
-just setup   # pre-caches the ghostty-vt tarball; skip if already cached
+just setup   # fetches all build dependencies; skip if already cached
 
 # Environment activation
 nix develop  # or: direnv allow
@@ -183,8 +183,13 @@ const result = grid_row * GRID_COLS + grid_col;  // usize, works correctly
 ### Naming collisions in large render functions
 - When hoisting shared locals (e.g., `cursor`) to wider scopes inside long functions, avoid re-declaring them later with the same name. Zig treats this as shadowing and fails compilation. Prefer a single binding per logical value or choose distinct names for nested scopes to prevent "local constant shadows" errors.
 
-### Zig 0.16 API notes
-- `@cImport` is deprecated in Zig 0.16. C headers are translated through `addTranslateC` modules backed by the shims under `src/c/`.
+### Zig 0.16/0.17 API notes
+- `@cImport` is removed in Zig 0.17. C headers are translated through `addTranslateC` modules backed by the shims under `src/c/`. Zig 0.17 deprecates `std.Build.Step.TranslateC` in favor of the separate `translate-c` package; switching needs a new dependency.
+- Array multiplication (`a ** n`) is removed in Zig 0.17. Use `@splat` with a typed result location (`var buf: [512]u8 = @splat(0);`). To repeat a string, splat an array of arrays and cast it: `const buf: [30][3]u8 = @splat("─".*); const rule: []const u8 = @ptrCast(&buf);`.
+- `@typeInfo` returns structs and enums in struct-of-arrays form: iterate `field_names`/`field_types` (and use `field_names.len` for enum counts); there is no `.fields`.
+- Zig 0.17 renames `@intFromEnum`/`@enumFromInt` to `@backingInt`/`@fromBackingInt` (`zig fmt` upgrades them), removes `Allocator.dupeZ` (use `dupeSentinel(u8, s, 0)`) and `std.meta.Int` (use `@Int`), and deprecates `std.fmt.allocPrint` (use `allocator.print`), `@import("builtin").os`/`.cpu` (use `builtin.target.os`/`.cpu`), and `std.builtin` (use `std.lang`; `OptimizeMode` is `Optimize` with tags `.debug`, `.safe`, `.fast`, `.small`).
+- `build.zig` has no `b.args` in Zig 0.17; forward run arguments with `run_cmd.addPassthruArgs()`. The configure cache does not track environment variables or programs run at configure time, so `build.zig` calls `b.graph.poisonCache()`; keep that call while the configuration reads `SDL3_*_INCLUDE_PATH`, `SDKROOT`, `DEVELOPER_DIR`, or `xcrun`.
+- Zig 0.17's `zig fetch` without `--save` caches a tarball that later builds cannot read (https://codeberg.org/ziglang/zig/issues/37053), and neither `zig fetch` nor `zig build` accepts `--global-cache-dir`. Prefetch with `zig build --fetch` (`just setup`) and set the global cache through `ZIG_GLOBAL_CACHE_DIR`.
 - `std.ArrayList(T)` is the unmanaged list: init with `.empty` (or `initCapacity`), and pass the allocator to each method (`list.append(allocator, item)`). `std.ArrayListUnmanaged` is a deprecated alias — do not use it.
 - `std.fs` retains only `path`, `max_path_bytes`, `max_name_bytes`, and the base64 alphabets. Every filesystem operation moved to `std.Io.Dir` / `std.Io.File` and takes an `io` argument. Two irregularities to remember: `Dir.renameAbsolute(old, new, io)` takes `io` **last**, and `makeDirAbsolute`/`makePath` were renamed to `createDirAbsolute`/`createDirPath` rather than merely gaining a parameter.
 - `std.time` retains only its duration constants. Timestamps come from `clock.zig`, which wraps `std.Io.Timestamp.now(io, .real)`. The clock enum tags are `real`, `awake`, `boot`, `cpu_process`, `cpu_thread`.
@@ -193,7 +198,7 @@ const result = grid_row * GRID_COLS + grid_col;  // usize, works correctly
 - Link and include configuration lives on `std.Build.Module`, not `std.Build.Step.Compile`. `link_libc` is a Module field, settable in `b.createModule`.
 - `std.posix.getenv` is gone. Read the environment through `src/env.zig`.
 - `std.fmt.bufPrintZ` is deprecated; use `std.fmt.bufPrintSentinel(buf, fmt, args, 0)`.
-- Default `std.heap.DebugAllocator` initialization is deprecated; prefer `init.gpa` from `main` or the `.init` declaration when a local allocator is unavoidable.
+- `std.heap.DebugAllocator` is deprecated in Zig 0.17 in favor of `std.heap.SafeAllocator`; prefer `init.gpa` from `main`.
 - Tests use `std.testing.io` rather than constructing `std.Io.Threaded` instances.
 
 ### Inventory greps for std API migrations
@@ -224,7 +229,7 @@ The `<= len` pattern is only correct when `pos` represents a position *after* pr
 - User config lives in `~/.config/architect/config.toml`. Maintain compatibility or add migrations when changing config shape.
 - `just` commands mirror zig builds (`just build`, `just run`, `just test`, `just ci`); use them when adjusting CI scripts or docs.
 - Shells spawn as login shells (`zsh -l`), so login profiles (`/etc/zprofile`, `~/.zprofile`) are sourced; nix-darwin `environment.shellAliases` end up in the generated `/etc/zprofile`, which is the place to check when aliases or env values are missing inside Architect.
-- On macOS hosts where `/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk` is arm64e-only, the Nix dev shell and Homebrew formula retain a Zig 0.16.0 workaround: when `MacOSX15.4.sdk` is available, it points `DEVELOPER_DIR` at a fake developer dir backed by that SDK and installs an `xcrun` shim inside the fake developer tree so `zig build`, Ghostty's Apple SDK discovery, and unrelated tools that still invoke `/usr/bin/xcrun` keep working. If 15.4 is unavailable, the helper is a no-op; `build.zig` uses the active SDK's framework and system-library paths and explicitly links `objc` for current framework stubs. Keep the fallback until a macOS host confirms the upstream fix for https://codeberg.org/ziglang/zig/issues/31756 makes it unnecessary.
+- On macOS hosts where `/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk` is arm64e-only, the Nix dev shell and Homebrew formula retain a workaround from the Zig 0.16.0 migration: when `MacOSX15.4.sdk` is available, it points `DEVELOPER_DIR` at a fake developer dir backed by that SDK and installs an `xcrun` shim inside the fake developer tree so `zig build`, Ghostty's Apple SDK discovery, and unrelated tools that still invoke `/usr/bin/xcrun` keep working. If 15.4 is unavailable, the helper is a no-op; `build.zig` uses the active SDK's framework and system-library paths and explicitly links `objc` for current framework stubs. Keep the fallback until a macOS host confirms the upstream fix for https://codeberg.org/ziglang/zig/issues/31756 makes it unnecessary.
 - Shared UI/render utilities live in `src/geom.zig` (Rect + point containment), `src/anim/easing.zig` (easing), `src/gfx/primitives.zig` (rounded/thick borders), and `src/gfx/shimmer.zig` (busy shimmer used by the quit overlay); reuse them instead of duplicating helpers.
 - Performance measurements use `scripts/perf/cpu_probe.sh` on macOS, where `top -stats idlew` and `ps -M` provide CPU, idle-wakeup, and per-thread CPU-time data; use ReleaseFast builds for comparable numbers.
 - The notification and control socket listeners block in `poll(2)` on their listening socket plus a `WakePipe` self-pipe (`src/wake_pipe.zig`); the PTY reader blocks on its registered master fds plus its `WakePipe`, which `register`/`retire` signal. Shutdown stores each stop flag, signals its pipe, and then joins the thread so fixed-interval polling does not create background wakeups.

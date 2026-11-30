@@ -73,7 +73,7 @@ pub const ToastComponent = struct {
     message_len: usize = 0,
 
     font_generation: u64 = 0,
-    lines: [max_toast_lines]?text_render.TextTex = [_]?text_render.TextTex{null} ** max_toast_lines,
+    lines: [max_toast_lines]?text_render.TextTex = @splat(null),
     line_count: usize = 0,
     box_w: c_int = 0,
     box_h: c_int = 0,

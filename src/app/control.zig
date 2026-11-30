@@ -1151,7 +1151,7 @@ fn parseSessionId(value: std.json.Value) ParseError!usize {
 
 fn parseStateSet(value: std.json.Value) ParseError!agent_state.StateSet {
     if (value != .array or value.array.items.len == 0) return error.InvalidUntil;
-    var set = agent_state.StateSet.initEmpty();
+    var set = agent_state.StateSet.empty;
     for (value.array.items) |item| {
         if (item != .string) return error.InvalidUntil;
         const state = std.meta.stringToEnum(agent_state.AgentState, item.string) orelse return error.InvalidUntil;
@@ -1240,7 +1240,7 @@ pub fn getControlSocketPath(allocator: std.mem.Allocator, io: std.Io) ![:0]u8 {
     try ensureControlRuntimeDir(io, base);
 
     const pid = std.c.getpid();
-    const socket_name = try std.fmt.allocPrint(allocator, "architect_control_{d}.sock", .{pid});
+    const socket_name = try allocator.print("architect_control_{d}.sock", .{pid});
     defer allocator.free(socket_name);
     return try std.fs.path.joinZ(allocator, &.{ base.path, socket_name });
 }
@@ -1282,13 +1282,13 @@ fn controlRuntimeDirAlloc(allocator: std.mem.Allocator, io: std.Io) !ControlRunt
 
 fn fallbackControlRuntimeDirAlloc(allocator: std.mem.Allocator) ![]u8 {
     if (env.get("HOME")) |home| {
-        if (builtin.os.tag == .macos) {
+        if (builtin.target.os.tag == .macos) {
             return try std.fs.path.join(allocator, &.{ home, "Library", "Caches", "Architect", "runtime" });
         }
         return try std.fs.path.join(allocator, &.{ home, ".cache", "architect", "runtime" });
     }
 
-    return try std.fmt.allocPrint(allocator, "/tmp/architect-{d}", .{std.c.getuid()});
+    return try allocator.print("/tmp/architect-{d}", .{std.c.getuid()});
 }
 
 fn ensureControlRuntimeDir(io: std.Io, runtime_dir: ControlRuntimeDir) !void {
@@ -1304,15 +1304,14 @@ fn ensureControlRuntimeDir(io: std.Io, runtime_dir: ControlRuntimeDir) !void {
 }
 
 fn controlDiscoveryFileNameAlloc(allocator: std.mem.Allocator) ![]u8 {
-    return try std.fmt.allocPrint(
-        allocator,
+    return try allocator.print(
         "{s}{d}_{d}{s}",
         .{ discovery_file_prefix, std.c.getuid(), std.c.getpid(), discovery_file_suffix },
     );
 }
 
 fn controlDiscoveryFilePrefixAlloc(allocator: std.mem.Allocator) ![]u8 {
-    return try std.fmt.allocPrint(allocator, "{s}{d}_", .{ discovery_file_prefix, std.c.getuid() });
+    return try allocator.print("{s}{d}_", .{ discovery_file_prefix, std.c.getuid() });
 }
 
 fn isOwnControlDiscoveryFileName(file_name: []const u8, prefix: []const u8) bool {
@@ -1748,8 +1747,7 @@ fn writeDiscoveryFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8
 
     var random_suffix: u64 = undefined;
     std.Io.random(io, std.mem.asBytes(&random_suffix));
-    const temp_name = try std.fmt.allocPrint(
-        allocator,
+    const temp_name = try allocator.print(
         ".{s}.{x}.tmp",
         .{ base_name, random_suffix },
     );
@@ -2230,7 +2228,7 @@ test "parseRequest accepts the terminal, view, and app operations and applies de
     try std.testing.expectEqual(key_spec.Chord{ .key = .{ .char = 'y' } }, keys.send_keys.keys[2]);
 
     for ([_]Op{ .clear_session, .restart_session, .terminate_session }) |op| {
-        const text = try std.fmt.allocPrint(allocator, "{{\"op\":\"{s}\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":6}}}}", .{@tagName(op)});
+        const text = try allocator.print("{{\"op\":\"{s}\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":6}}}}", .{@tagName(op)});
         defer allocator.free(text);
         var request = try parseRequestText(allocator, text);
         defer request.deinit(allocator);
@@ -2350,7 +2348,7 @@ test "parseRequest rejects invalid arguments of the terminal, view, and app oper
     };
 
     for (cases) |case| {
-        const text = try std.fmt.allocPrint(allocator, "{{\"op\":\"{s}\",\"arguments\":{s}}}", .{ case.op, case.arguments });
+        const text = try allocator.print("{{\"op\":\"{s}\",\"arguments\":{s}}}", .{ case.op, case.arguments });
         defer allocator.free(text);
         if (parseRequestText(allocator, text)) |request| {
             var owned = request;
@@ -2375,11 +2373,11 @@ test "send_keys and show_toast enforce their size limits" {
         if (idx > 0) try keys.append(allocator, ',');
         try keys.appendSlice(allocator, "\"up\"");
     }
-    const too_many = try std.fmt.allocPrint(allocator, "{{\"op\":\"send_keys\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[{s}]}}}}", .{keys.items});
+    const too_many = try allocator.print("{{\"op\":\"send_keys\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[{s}]}}}}", .{keys.items});
     defer allocator.free(too_many);
     try std.testing.expectError(error.InvalidKeys, parseRequestText(allocator, too_many));
 
-    const fits = try std.fmt.allocPrint(allocator, "{{\"op\":\"send_keys\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[{s}]}}}}", .{keys.items[0 .. keys.items.len - "\"up\",".len]});
+    const fits = try allocator.print("{{\"op\":\"send_keys\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":1,\"keys\":[{s}]}}}}", .{keys.items[0 .. keys.items.len - "\"up\",".len]});
     defer allocator.free(fits);
     var accepted = try parseRequestText(allocator, fits);
     defer accepted.deinit(allocator);
@@ -2388,7 +2386,7 @@ test "send_keys and show_toast enforce their size limits" {
     const message = try allocator.alloc(u8, max_toast_bytes + 1);
     defer allocator.free(message);
     @memset(message, 'x');
-    const long_toast = try std.fmt.allocPrint(allocator, "{{\"op\":\"show_toast\",\"arguments\":{{\"message\":\"{s}\"}}}}", .{message});
+    const long_toast = try allocator.print("{{\"op\":\"show_toast\",\"arguments\":{{\"message\":\"{s}\"}}}}", .{message});
     defer allocator.free(long_toast);
     try std.testing.expectError(error.InvalidMessage, parseRequestText(allocator, long_toast));
 }
@@ -2432,13 +2430,13 @@ test "spawn_session accepts commands up to the terminal line limit and rejects l
     defer allocator.free(command);
     @memset(command, 'x');
 
-    const fits = try std.fmt.allocPrint(allocator, "{{\"op\":\"spawn_session\",\"arguments\":{{\"cwd\":\"/tmp\",\"command\":\"{s}\"}}}}", .{command[0..max_command_bytes]});
+    const fits = try allocator.print("{{\"op\":\"spawn_session\",\"arguments\":{{\"cwd\":\"/tmp\",\"command\":\"{s}\"}}}}", .{command[0..max_command_bytes]});
     defer allocator.free(fits);
     var accepted = try parseRequestText(allocator, fits);
     defer accepted.deinit(allocator);
     try std.testing.expectEqual(max_command_bytes, accepted.spawn_session.command.?.len);
 
-    const too_long = try std.fmt.allocPrint(allocator, "{{\"op\":\"spawn_session\",\"arguments\":{{\"cwd\":\"/tmp\",\"command\":\"{s}\"}}}}", .{command});
+    const too_long = try allocator.print("{{\"op\":\"spawn_session\",\"arguments\":{{\"cwd\":\"/tmp\",\"command\":\"{s}\"}}}}", .{command});
     defer allocator.free(too_long);
     try std.testing.expectError(error.InvalidCommand, parseRequestText(allocator, too_long));
 }
@@ -2449,7 +2447,7 @@ test "send_input rejects text above the size limit" {
     defer allocator.free(text);
     @memset(text, 'x');
 
-    const request = try std.fmt.allocPrint(allocator, "{{\"op\":\"send_input\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":1,\"text\":\"{s}\"}}}}", .{text});
+    const request = try allocator.print("{{\"op\":\"send_input\",\"arguments\":{{\"instance_id\":\"1-ab\",\"session_id\":1,\"text\":\"{s}\"}}}}", .{text});
     defer allocator.free(request);
     try std.testing.expectError(error.InvalidText, parseRequestText(allocator, request));
 }
@@ -2558,9 +2556,9 @@ const TestServer = struct {
         };
         self.sock_path = try std.fmt.bufPrintSentinel(&self.sock_path_buf, ".tmp/ctl_{s}_{d}.sock", .{ name, std.c.getpid() }, 0);
         self.discovery_path = if (self.discovery_dir) |dir|
-            try std.fmt.allocPrint(self.allocator, "{s}/{s}{d}_{s}{s}", .{ dir, discovery_file_prefix, std.c.getuid(), name, discovery_file_suffix })
+            try self.allocator.print("{s}/{s}{d}_{s}{s}", .{ dir, discovery_file_prefix, std.c.getuid(), name, discovery_file_suffix })
         else
-            try std.fmt.allocPrint(self.allocator, ".tmp/ctl_{s}_{d}.json", .{ name, std.c.getpid() });
+            try self.allocator.print(".tmp/ctl_{s}_{d}.json", .{ name, std.c.getpid() });
         self.board.on_change = .{ .context = &self.wake, .callback = signalWake };
         self.thread = try startControlThread(
             self.allocator,
@@ -3011,7 +3009,7 @@ test "fallback control runtime directory does not use TMPDIR" {
 
     // The macOS fallback is ~/Library/Caches/Architect/runtime (capitalized),
     // the Linux one ~/.cache/architect/runtime, so match case-insensitively.
-    try std.testing.expect(std.ascii.indexOfIgnoreCase(path, "architect") != null);
+    try std.testing.expect(std.ascii.findIgnoreCase(path, "architect") != null);
     try std.testing.expect(std.mem.indexOf(u8, path, "nix-shell.") == null);
 }
 

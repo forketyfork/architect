@@ -265,7 +265,7 @@ pub const MetricsOverlayComponent = struct {
         line_count += 1;
 
         var max_width: c_int = 0;
-        var line_surfaces: [max_lines]?*c.SDL_Surface = [_]?*c.SDL_Surface{null} ** max_lines;
+        var line_surfaces: [max_lines]?*c.SDL_Surface = @splat(null);
         var line_heights: [max_lines]c_int = undefined;
         defer {
             for (line_surfaces[0..line_count]) |surf_opt| {
