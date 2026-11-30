@@ -30,8 +30,10 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    # Backstop against a hung build on the Intel runner.
+    timeout-minutes: 30
     env:
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/architect/.zig-cache
       ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/architect/.zig-cache/local
@@ -50,15 +52,20 @@ jobs:
         uses: actions/cache@v6
         with:
           path: architect/.zig-cache
-          key: zig-${{ runner.os }}-${{ hashFiles('architect/build.zig.zon') }}
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('architect/build.zig.zon') }}
           restore-keys: |
-            zig-${{ runner.os }}-
+            zig-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Cache Nix store
         uses: cachix/cachix-action@v17
         with:
           name: forketyfork
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          # Intel only: the default installer has no prebuilt cachix for
+          # x86_64-darwin and falls back to a nixpkgs that no longer supports
+          # that system (nixpkgs 26.11 dropped it). nixpkgs-26.05-darwin still
+          # does. An empty value keeps the default installer.
+          installCommand: ${{ matrix.os == 'macos-15-intel' && 'nix-env --quiet -j8 -iA cachix -f https://github.com/NixOS/nixpkgs/archive/b2af9429bfe9b95f6d76b5fc2788627978c5b4ff.tar.gz' || '' }}
 
       - name: Prefetch Zig dependencies
         run: |

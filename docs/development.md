@@ -159,6 +159,8 @@ git push origin v0.1.0
 
 The release workflow packages ad-hoc-signed app bundles with local `codesign --sign -`. It does not import macOS signing certificates, does not produce Developer ID-signed artifacts, and does not notarize the app. Release downloads therefore still require clearing the quarantine attribute after extraction, as described in the README installation instructions. You can also run the Release workflow manually with `workflow_dispatch` to validate the packaging flow before pushing a real release tag.
 
+Pull request CI (`.github/workflows/build.yml`) builds, tests, and lints on Linux, Apple Silicon, and Intel (`macos-15-intel`), so a problem that only affects one of the release targets shows up before the tag. The Intel jobs install Cachix from `nixpkgs-26.05-darwin` (`installCommand` in both workflows): the default Cachix installer has no prebuilt binary for x86_64-darwin and falls back to a nixpkgs that dropped that system in 26.11.
+
 Each release includes:
 - `architect-macos-arm64.tar.gz` - Apple Silicon
 - `architect-macos-x86_64.tar.gz` - Intel

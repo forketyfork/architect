@@ -54,6 +54,11 @@ jobs:
         with:
           name: forketyfork
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          # Intel only: the default installer has no prebuilt cachix for
+          # x86_64-darwin and falls back to a nixpkgs that no longer supports
+          # that system (nixpkgs 26.11 dropped it). nixpkgs-26.05-darwin still
+          # does. An empty value keeps the default installer.
+          installCommand: ${{ matrix.arch == 'x86_64' && 'nix-env --quiet -j8 -iA cachix -f https://github.com/NixOS/nixpkgs/archive/b2af9429bfe9b95f6d76b5fc2788627978c5b4ff.tar.gz' || '' }}
 
       - name: Prefetch Zig dependencies
         timeout-minutes: 10
