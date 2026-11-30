@@ -445,7 +445,7 @@ fn drawThickLine(renderer: *c.SDL_Renderer, x1: f32, y1: f32, x2: f32, y2: f32, 
 }
 
 const box_specs: [128]BoxSpec = specs: {
-    var arr: [128]BoxSpec = [_]BoxSpec{.{}} ** 128;
+    var arr: [128]BoxSpec = @splat(.{});
 
     arr[0x00] = .{ .left = .light, .right = .light }; // ─
     arr[0x01] = .{ .left = .heavy, .right = .heavy }; // ━

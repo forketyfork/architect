@@ -229,7 +229,7 @@ pub fn readSession(
     const tail = textTail(dumped, request.max_lines, control.max_read_text_bytes);
     // Terminal cells can hold bytes that are not valid UTF-8, which would make
     // the reply invalid JSON.
-    const text = std.fmt.allocPrint(allocator, "{f}", .{std.unicode.fmtUtf8(tail.text)}) catch |err| {
+    const text = allocator.print("{f}", .{std.unicode.fmtUtf8(tail.text)}) catch |err| {
         log.warn("failed to copy the contents of session {d}: {}", .{ session.id, err });
         completion.fail(io, .internal_error, "out of memory while reading the terminal contents");
         return;
@@ -416,7 +416,7 @@ pub fn trackedRecord(allocator: std.mem.Allocator, io: std.Io, board: *agent_sta
 }
 
 const test_instance = control.InstanceId{
-    .buf = ("1-ab" ++ [_]u8{0} ** (control.max_instance_id_bytes - 4)).*,
+    .buf = ("1-ab" ++ @as([control.max_instance_id_bytes - 4]u8, @splat(0))).*,
     .len = 4,
 };
 

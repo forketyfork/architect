@@ -31,7 +31,7 @@ const c = @import("../c.zig");
 
 const log = std.log.scoped(.sdl_mouse_workaround);
 
-const is_macos = builtin.os.tag == .macos;
+const is_macos = builtin.target.os.tag == .macos;
 
 /// The SDL release whose Cocoa sources this workaround was checked against,
 /// in `SDL_GetVersion()` encoding.
@@ -77,7 +77,7 @@ const appkit = if (is_macos) struct {
     // which shifts the receiver and selector, so it needs the _stret entry
     // point. arm64 has no such variant.
     extern fn objc_msgSend_stret() callconv(.c) void;
-    pub const msg_send_rect_entry = if (builtin.cpu.arch == .x86_64) &objc_msgSend_stret else &objc_msgSend;
+    pub const msg_send_rect_entry = if (builtin.target.cpu.arch == .x86_64) &objc_msgSend_stret else &objc_msgSend;
 
     pub extern const NSWindowDidMoveNotification: ?*anyopaque;
 

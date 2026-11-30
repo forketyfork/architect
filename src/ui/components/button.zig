@@ -176,7 +176,7 @@ test "button label colors contrast with their fills" {
         .foreground = .{ .r = 220, .g = 221, .b = 222, .a = 255 },
         .selection = .{ .r = 10, .g = 11, .b = 12, .a = 255 },
         .accent = .{ .r = 90, .g = 160, .b = 230, .a = 255 },
-        .palette = [_]c.SDL_Color{palette_color} ** 16,
+        .palette = @splat(palette_color),
     };
 
     try std.testing.expectEqual(theme.foreground, labelColor(.default, &theme));

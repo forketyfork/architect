@@ -234,13 +234,13 @@ fn compatibilityKeyBinding(key: c.SDL_Keycode, mod: c.SDL_Keymod, options: KeyEn
     return null;
 }
 
-/// Outside Kitty, Ghostty encodes keypad Enter as a bare CR, and without modifyOtherKeys
-/// it encodes text keys through fixterms CSI u and Backspace through xterm's table. None
-/// of these has a Cmd bit: Ctrl+Cmd+F would become Ctrl+F. Send nothing rather than a
-/// different key.
+/// Outside Kitty, Ghostty encodes keypad Enter as a bare CR and the keypad operators as
+/// their bare characters, even under modifyOtherKeys; without modifyOtherKeys it encodes
+/// text keys through fixterms CSI u and Backspace through xterm's table. None of these
+/// has a Cmd bit: Ctrl+Cmd+F would become Ctrl+F. Send nothing rather than a different key.
 fn legacyDropsCommand(key: c.SDL_Keycode, mod: c.SDL_Keymod, has_text: bool, options: KeyEncodingOptions) bool {
     if ((mod & c.SDL_KMOD_GUI) == 0 or options.kitty_flags.int() != 0) return false;
-    if (key == c.SDLK_KP_ENTER) return true;
+    if (key == c.SDLK_KP_ENTER or key == c.SDLK_KP_PLUS or key == c.SDLK_KP_MINUS) return true;
     if (options.modify_other_keys_state_2) return false;
     return has_text or key == c.SDLK_BACKSPACE;
 }
@@ -282,10 +282,10 @@ test "macOS menu key equivalents match SDL's menu exactly" {
 
 fn terminalKey(key: c.SDL_Keycode) ghostty_vt.input.Key {
     if (key >= c.SDLK_A and key <= c.SDLK_Z) {
-        return @enumFromInt(@intFromEnum(ghostty_vt.input.Key.key_a) + @as(c_int, @intCast(key - c.SDLK_A)));
+        return @fromBackingInt(@intCast(@backingInt(ghostty_vt.input.Key.key_a) + @as(c_int, @intCast(key - c.SDLK_A))));
     }
     if (key >= c.SDLK_0 and key <= c.SDLK_9) {
-        return @enumFromInt(@intFromEnum(ghostty_vt.input.Key.digit_0) + @as(c_int, @intCast(key - c.SDLK_0)));
+        return @fromBackingInt(@intCast(@backingInt(ghostty_vt.input.Key.digit_0) + @as(c_int, @intCast(key - c.SDLK_0))));
     }
     return switch (key) {
         c.SDLK_RETURN, c.SDLK_RETURN2 => .enter,
@@ -1147,7 +1147,7 @@ pub fn encodeMouseButton(
     sgr_format: bool,
     buf: []u8,
 ) usize {
-    const btn: u8 = @intFromEnum(button);
+    const btn: u8 = @backingInt(button);
 
     if (sgr_format) {
         const suffix: u8 = if (press) 'M' else 'm';
@@ -1180,7 +1180,7 @@ pub fn encodeMouseMotion(
     sgr_format: bool,
     buf: []u8,
 ) usize {
-    const base: u8 = if (button) |b| @intFromEnum(b) else 3; // 3 = no button
+    const base: u8 = if (button) |b| @backingInt(b) else 3; // 3 = no button
     const code: u8 = base + 32; // motion flag
 
     if (sgr_format) {

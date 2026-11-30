@@ -45,12 +45,12 @@ fn normalizeMaxFileSize(bytes: u64) u64 {
 }
 
 fn isEnabled(min_level: std.log.Level, level: std.log.Level) bool {
-    return @intFromEnum(level) <= @intFromEnum(min_level);
+    return @backingInt(level) <= @backingInt(min_level);
 }
 
 fn defaultLogDirectoryPath(allocator: std.mem.Allocator) ![]u8 {
     const home = env.get("HOME") orelse return error.HomeNotFound;
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         return fs.path.join(allocator, &[_][]const u8{ home, "Library", "Logs", "Architect" });
     }
     return fs.path.join(allocator, &[_][]const u8{ home, ".local", "state", "architect", "logs" });

@@ -35,11 +35,11 @@ const AnimationPhase = enum {
 };
 
 const PillLayout = struct {
-    current_x: [pill_count]c_int = [_]c_int{0} ** pill_count,
-    start_x: [pill_count]c_int = [_]c_int{0} ** pill_count,
-    target_x: [pill_count]c_int = [_]c_int{0} ** pill_count,
-    visible: [pill_count]bool = [_]bool{false} ** pill_count,
-    entering: [pill_count]bool = [_]bool{false} ** pill_count,
+    current_x: [pill_count]c_int = @splat(0),
+    start_x: [pill_count]c_int = @splat(0),
+    target_x: [pill_count]c_int = @splat(0),
+    visible: [pill_count]bool = @splat(false),
+    entering: [pill_count]bool = @splat(false),
     start_time: i64 = 0,
     initialized: bool = false,
     animating: bool = false,
@@ -97,7 +97,7 @@ const PillLayout = struct {
         var right_edge = window_w - margin;
 
         for (layout_order) |pill| {
-            const idx: usize = @intFromEnum(pill);
+            const idx: usize = @backingInt(pill);
             if (!visible[idx]) continue;
             targets[idx] = right_edge - size;
             right_edge = targets[idx] - spacing;
@@ -162,23 +162,23 @@ const PillLayout = struct {
 
     fn finishAnimation(self: *PillLayout) bool {
         self.current_x = self.target_x;
-        self.entering = [_]bool{false} ** pill_count;
+        self.entering = @splat(false);
         self.animating = false;
         self.phase = .idle;
         return true;
     }
 
     fn currentX(self: *const PillLayout, pill: PillKind) c_int {
-        return self.current_x[@intFromEnum(pill)];
+        return self.current_x[@backingInt(pill)];
     }
 
     fn pillInteractive(self: *const PillLayout, pill: PillKind) bool {
-        const idx = @intFromEnum(pill);
+        const idx = @backingInt(pill);
         return self.visible[idx] and !self.entering[idx];
     }
 
     fn isEntering(self: *const PillLayout, pill: PillKind) bool {
-        return self.entering[@intFromEnum(pill)];
+        return self.entering[@backingInt(pill)];
     }
 };
 
@@ -404,8 +404,8 @@ test "pill layout packs visible pills against the right edge" {
 
     const without_worktree = [pill_count]bool{ true, false, true, true };
     try std.testing.expect(layout.update(1, 800, 1.0, without_worktree));
-    try std.testing.expectEqual(@as(c_int, 620), layout.target_x[@intFromEnum(PillKind.pull_request)]);
-    try std.testing.expectEqual(@as(c_int, 680), layout.target_x[@intFromEnum(PillKind.recent_folders)]);
+    try std.testing.expectEqual(@as(c_int, 620), layout.target_x[@backingInt(PillKind.pull_request)]);
+    try std.testing.expectEqual(@as(c_int, 680), layout.target_x[@backingInt(PillKind.recent_folders)]);
 }
 
 test "pill layout eases remaining pills into new positions" {
@@ -554,7 +554,7 @@ test "pill group blocks clicks on entering pills" {
     try std.testing.expect(PillGroupComponent.handleEvent(&group, &host, &event, &actions));
     try std.testing.expect(group.pointer_blocked);
 
-    group.layout.entering = [_]bool{false} ** pill_count;
+    group.layout.entering = @splat(false);
     event.type = c.SDL_EVENT_MOUSE_BUTTON_UP;
     event.button.x = 500;
     event.button.y = 500;

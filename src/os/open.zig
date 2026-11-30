@@ -34,7 +34,7 @@ const Slot = struct {
 pub const Opener = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    slots: [max_in_flight]Slot = [_]Slot{.{}} ** max_in_flight,
+    slots: [max_in_flight]Slot = @splat(.{}),
     next_sequence: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) Opener {
@@ -43,7 +43,7 @@ pub const Opener = struct {
 
     pub fn open(self: *Opener, url: []const u8) OpenError!void {
         const owned_url = self.allocator.dupe(u8, url) catch return error.OutOfMemory;
-        return switch (builtin.os.tag) {
+        return switch (builtin.target.os.tag) {
             .linux, .freebsd => self.spawnCommand(&.{ "xdg-open", owned_url }, owned_url),
             .windows => self.spawnCommand(&.{ "rundll32", "url.dll,FileProtocolHandler", owned_url }, owned_url),
             .macos => self.spawnCommand(&.{ "open", owned_url }, owned_url),
@@ -143,7 +143,7 @@ fn openUrlThread(ctx: *ThreadContext) void {
 }
 
 test "Opener deinit joins a spawned command" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     var opener = Opener.init(std.testing.allocator, std.testing.io);
     defer opener.deinit();

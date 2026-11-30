@@ -2,7 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const c = @import("../c.zig");
 
-const is_macos = builtin.os.tag == .macos;
+const is_macos = builtin.target.os.tag == .macos;
 const log = std.log.scoped(.sdl);
 
 pub const WindowPosition = struct { x: c_int, y: c_int };

@@ -1617,7 +1617,7 @@ fn getCellColor(
     default: c.SDL_Color,
     palette: *const ghostty_vt.color.Palette,
 ) c.SDL_Color {
-    return switch (color) {
+    return switch (color.value()) {
         .none => default,
         .palette => |idx| {
             const rgb = palette[idx];
@@ -1642,7 +1642,7 @@ test "getCellColor uses the live terminal palette for indexed colors" {
     palette[17] = .{ .r = 0x12, .g = 0x34, .b = 0x56 };
 
     const color = getCellColor(
-        .{ .palette = 17 },
+        .palette(17),
         .{ .r = 0xaa, .g = 0xbb, .b = 0xcc, .a = 255 },
         &palette,
     );

@@ -57,7 +57,7 @@ pub const TerminalKeyPresses = struct {
     }
 
     fn isMenuKeyEquivalent(event: *const c.SDL_Event) bool {
-        return builtin.os.tag == .macos and input.isMacosMenuKeyEquivalent(event.key.key, event.key.mod);
+        return builtin.target.os.tag == .macos and input.isMacosMenuKeyEquivalent(event.key.key, event.key.mod);
     }
 
     fn scancodeIndex(scancode: c.SDL_Scancode) ?usize {
@@ -336,7 +336,7 @@ test "app-consumed and text presses do not produce terminal releases" {
 }
 
 test "macOS menu key equivalents never reach the terminal, including their releases" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    if (builtin.target.os.tag != .macos) return error.SkipZigTest;
     var fixture = try KeyInputTestSession.init(7, "\x1b[>11u");
     defer fixture.deinit();
     const sessions = [_]*SessionState{&fixture.session};
@@ -362,7 +362,7 @@ test "macOS menu key equivalents never reach the terminal, including their relea
 }
 
 test "repeats that become a menu key equivalent are withheld but the release is kept" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    if (builtin.target.os.tag != .macos) return error.SkipZigTest;
     var fixture = try KeyInputTestSession.init(7, "\x1b[>3u");
     defer fixture.deinit();
     const sessions = [_]*SessionState{&fixture.session};

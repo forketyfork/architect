@@ -93,7 +93,8 @@ test "columnCount counts codepoints and malformed bytes" {
 }
 
 test "prefixLen stops on a codepoint boundary" {
-    const rule = "─" ** 4;
+    const rule_buf: [4][3]u8 = @splat("─".*);
+    const rule: []const u8 = @ptrCast(&rule_buf);
     try std.testing.expectEqual(@as(usize, 6), prefixLen(rule, 2));
     try std.testing.expectEqual(rule.len, prefixLen(rule, 10));
     try std.testing.expectEqual(@as(usize, 0), prefixLen(rule, 0));

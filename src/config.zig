@@ -32,7 +32,7 @@ pub const Color = struct {
     }
 
     pub fn toHex(self: Color, allocator: std.mem.Allocator) ![]u8 {
-        return std.fmt.allocPrint(allocator, "#{X:0>2}{X:0>2}{X:0>2}", .{ self.r, self.g, self.b });
+        return allocator.print("#{X:0>2}{X:0>2}{X:0>2}", .{ self.r, self.g, self.b });
     }
 };
 
@@ -122,8 +122,8 @@ pub const PaletteConfig = struct {
     }
 
     pub fn deinit(self: *PaletteConfig, allocator: std.mem.Allocator) void {
-        inline for (@typeInfo(PaletteConfig).@"struct".fields) |field| {
-            if (@field(self, field.name)) |value| {
+        inline for (@typeInfo(PaletteConfig).@"struct".field_names) |field_name| {
+            if (@field(self, field_name)) |value| {
                 allocator.free(value);
             }
         }
@@ -131,9 +131,9 @@ pub const PaletteConfig = struct {
 
     pub fn duplicate(self: PaletteConfig, allocator: std.mem.Allocator) !PaletteConfig {
         var result: PaletteConfig = .{};
-        inline for (@typeInfo(PaletteConfig).@"struct".fields) |field| {
-            if (@field(self, field.name)) |value| {
-                @field(result, field.name) = try allocator.dupe(u8, value);
+        inline for (@typeInfo(PaletteConfig).@"struct".field_names) |field_name| {
+            if (@field(self, field_name)) |value| {
+                @field(result, field_name) = try allocator.dupe(u8, value);
             }
         }
         return result;
@@ -1340,7 +1340,7 @@ test "Persistence.appendRecentFolder stores more than 10 directories" {
 
     // Add 10 directories with count > 1 to fill the old cap
     for (0..10) |i| {
-        const path = try std.fmt.allocPrint(allocator, "/dir/{d}", .{i});
+        const path = try allocator.print("/dir/{d}", .{i});
         defer allocator.free(path);
         // Visit twice so count = 2
         try persistence.appendRecentFolder(allocator, path);
@@ -1373,7 +1373,7 @@ test "Persistence.appendRecentFolder evicts oldest entry when cap is reached" {
 
     // Fill to max capacity with single-visit directories
     for (0..Persistence.max_recent_folders) |i| {
-        const path = try std.fmt.allocPrint(allocator, "/dir/{d}", .{i});
+        const path = try allocator.print("/dir/{d}", .{i});
         defer allocator.free(path);
         try persistence.appendRecentFolder(allocator, path);
     }

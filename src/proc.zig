@@ -37,8 +37,8 @@ pub const RunOptions = struct {
 fn fromStdTerm(term: std.process.Child.Term) Term {
     return switch (term) {
         .exited => |code| .{ .exited = code },
-        .signal => |sig| .{ .signal = @intFromEnum(sig) },
-        .stopped => |sig| .{ .stopped = @intFromEnum(sig) },
+        .signal => |sig| .{ .signal = @backingInt(sig) },
+        .stopped => |sig| .{ .stopped = @backingInt(sig) },
         .unknown => |code| .{ .unknown = code },
     };
 }

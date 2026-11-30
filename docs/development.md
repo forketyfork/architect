@@ -9,11 +9,11 @@ This document covers local setup, build/test commands, and release steps.
 
 ## Setup
 
-1. (Optional) Pre-fetch the ghostty dependency to speed up the first build:
+1. (Optional) Pre-fetch the build dependencies to speed up the first build:
    ```bash
    just setup
    ```
-   `just setup` caches the `ghostty` source tarball; the regular build will fetch it automatically if you skip this step.
+   `just setup` runs `zig build --fetch`; the regular build fetches the dependencies automatically if you skip this step. It does not use `zig fetch`, which in Zig 0.17 caches a tarball that later builds cannot read (https://codeberg.org/ziglang/zig/issues/37053).
 
 2. Enter the development shell:
    ```bash
@@ -25,17 +25,17 @@ This document covers local setup, build/test commands, and release steps.
    direnv allow
    ```
 
-   On macOS hosts where the active `MacOSX.sdk` only exposes `arm64e` targets, the Zig 0.16.0 dev shell retains a workaround for native Darwin linking errors such as `undefined symbol: __availability_version_check`. The upstream tracker for this regression is https://codeberg.org/ziglang/zig/issues/31756.
+   On macOS hosts where the active `MacOSX.sdk` only exposes `arm64e` targets, the dev shell retains a workaround, added during the Zig 0.16.0 migration, for native Darwin linking errors such as `undefined symbol: __availability_version_check`. The upstream tracker for this regression is https://codeberg.org/ziglang/zig/issues/31756.
 
    If `MacOSX15.4.sdk` is installed, the dev shell can expose it through a fake `DEVELOPER_DIR` whose `usr/bin/xcrun` is a narrow shim for `xcrun --sdk macosx --show-sdk-path`. If that legacy SDK has been removed, the helper is a no-op and the build uses the active SDK instead. `build.zig` resolves the SDK through `SDKROOT`, `DEVELOPER_DIR`, `xcrun`, and known installation paths, then supplies its framework and system-library directories explicitly.
 
-   Keep the workaround until a macOS host confirms that Zig handles the arm64e-only SDK stubs correctly. If the active `MacOSX.sdk/usr/lib/libSystem.tbd` advertises `arm64-macos` again, or the legacy 15.4 SDK is unavailable, the shell hook becomes a no-op. Newer SDK framework stubs may re-export `/usr/lib/libobjc.A.dylib`; the build links `objc` explicitly so Zig 0.16 can resolve that dependency from the selected SDK.
+   Keep the workaround until a macOS host confirms that Zig handles the arm64e-only SDK stubs correctly. If the active `MacOSX.sdk/usr/lib/libSystem.tbd` advertises `arm64-macos` again, or the legacy 15.4 SDK is unavailable, the shell hook becomes a no-op. Newer SDK framework stubs may re-export `/usr/lib/libobjc.A.dylib`; the build links `objc` explicitly so Zig can resolve that dependency from the selected SDK.
 
    The Homebrew formula sources the same helper while building from source, so Homebrew installs receive the SDK selection even though they do not run inside the Nix development shell.
 
 3. Verify the environment:
    ```bash
-   zig version  # Should show 0.16.0+ (compatible with ghostty-vt)
+   zig version  # Should show 0.17.0 (the version zwanzig v0.16.0 accepts)
    just --list  # Show available commands
    ```
 
@@ -72,7 +72,7 @@ zig build run -- --log-dir .tmp/architect-debug-logs
 ## Dependencies and Tooling
 
 - **ghostty-vt** is fetched as a pinned tarball via the Zig package manager (`build.zig.zon`).
-- **Zwanzig v0.15.1** is pinned as a Zig build dependency and runs as a host-targeted `ReleaseFast` build tool through `zig build lint`. Architect passes its requested target architecture and operating system to Zwanzig for target-aware analysis.
+- **Zwanzig v0.16.0** is pinned as a Zig build dependency and runs as a host-targeted `ReleaseFast` build tool through `zig build lint`. Architect passes its requested target architecture and operating system to Zwanzig for target-aware analysis.
 - **SDL3** and **SDL3_ttf** are provided by Nix. SDL3 is pinned to 3.4.18 via `overlays/sdl3-3-4-18.nix` with binaries cached in the public `forketyfork` Cachix to avoid rebuilds.
   When bumping SDL, re-check the workaround in `src/platform/sdl_mouse_workaround.zig` against the new SDL's Cocoa sources; its `verified_sdl_version` test fails until you either delete the workaround or bump the constant.
 
@@ -85,7 +85,7 @@ formula prefixes before starting the build. On macOS, framework headers use
 the SDK path discovered from `SDKROOT`, `DEVELOPER_DIR`, or `xcrun`, in that
 order. The macOS cwd query uses a narrow declaration in `src/c/libproc.h` and
 the compiled `src/c/libproc.c` wrapper rather than translating Apple's full
-Mach/libproc header tree, whose layout is incompatible with Zig 0.16 and the
+Mach/libproc header tree, whose layout is incompatible with Zig's translate-c and the
 new SDK headers.
 
 ## Tests and Formatting

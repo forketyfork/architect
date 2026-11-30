@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Work around Zig 0.16.0 failing to link against the macOS 26.4 SDK family,
+# Work around Zig failing to link against the macOS 26.4 SDK family,
 # whose top-level libSystem.tbd no longer advertises arm64-macos.
 # Upstream tracker: https://codeberg.org/ziglang/zig/issues/31756
 #
@@ -49,4 +49,4 @@ esac
 
 export DEVELOPER_DIR="$developer_dir"
 
-echo "Applied Zig 0.16.0 macOS SDK workaround using $legacy_sdk"
+echo "Applied Zig macOS SDK workaround using $legacy_sdk"

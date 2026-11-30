@@ -4,7 +4,7 @@ const builtin = @import("builtin");
 const log = std.log.scoped(.cwd);
 
 comptime {
-    if (builtin.os.tag != .macos) {
+    if (builtin.target.os.tag != .macos) {
         @compileError("cwd.zig: proc_pidinfo API is macOS-specific. This module should only be compiled on macOS.");
     }
 }

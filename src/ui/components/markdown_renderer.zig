@@ -2,7 +2,7 @@ const std = @import("std");
 const parser = @import("markdown_parser.zig");
 const utf8_text = @import("../utf8_text.zig");
 
-const indent_padding: [parser.max_indent_level * 2]u8 = [_]u8{' '} ** (parser.max_indent_level * 2);
+const indent_padding: [parser.max_indent_level * 2]u8 = @splat(' ');
 
 pub const LineKind = enum {
     text,
@@ -718,7 +718,8 @@ test "renderer splits long non-ASCII tokens on codepoint boundaries" {
     const allocator = std.testing.allocator;
 
     // A box-drawing rule is one unbroken token of 3-byte codepoints.
-    const rule = "─" ** 50;
+    const rule_buf: [50][3]u8 = @splat("─".*);
+    const rule: []const u8 = @ptrCast(&rule_buf);
     var blocks = try parser.parse(allocator, rule);
     defer parser.freeBlocks(allocator, &blocks);
 
@@ -736,7 +737,8 @@ test "renderer splits long non-ASCII tokens on codepoint boundaries" {
 test "renderer splits a long token into full-width chunks" {
     const allocator = std.testing.allocator;
 
-    var blocks = try parser.parse(allocator, "─" ** 200);
+    const rule_buf: [200][3]u8 = @splat("─".*);
+    var blocks = try parser.parse(allocator, @ptrCast(&rule_buf));
     defer parser.freeBlocks(allocator, &blocks);
 
     var lines = try buildLines(allocator, blocks.items, 20);

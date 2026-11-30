@@ -749,7 +749,7 @@ fn testTheme() colors.Theme {
         .foreground = base,
         .selection = base,
         .accent = base,
-        .palette = [_]c.SDL_Color{base} ** 16,
+        .palette = @splat(base),
     };
 }
 

@@ -15,7 +15,7 @@
 
 ### Zig Version
 - Use the version specified in the consuming project's `build.zig.zon`
-- Architect currently requires: **0.16.0**
+- Architect currently requires: **0.17.0**
 
 ### Dependencies
 

@@ -2,12 +2,18 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub fn build(b: *std.Build) void {
+    // The configuration depends on environment variables (SDL include paths,
+    // SDKROOT, DEVELOPER_DIR) and on `xcrun` output, none of which the
+    // configure cache tracks; without this, a changed dev shell would reuse a
+    // stale configuration.
+    b.graph.poisonCache();
+
     // GitHub's macOS runners default the deployment target to the host
     // (currently 15.x), which makes release binaries fail to start on older
     // macOS versions. Pin a lower default; callers can still override with
     // -Dtarget.
-    const default_target: std.Target.Query = if (builtin.os.tag == .macos) .{
-        .cpu_arch = builtin.cpu.arch,
+    const default_target: std.Target.Query = if (builtin.target.os.tag == .macos) .{
+        .cpu_arch = builtin.target.cpu.arch,
         .os_tag = .macos,
         .os_version_min = .{ .semver = .{ .major = 12, .minor = 0, .patch = 0 } },
     } else .{
@@ -117,9 +123,13 @@ pub fn build(b: *std.Build) void {
         exe_mod.addImport("toml", dep.module("toml"));
     }
 
+    // ghostty-vt's vectorized code crashes with general protection faults when Zig's
+    // self-hosted x86_64 backend (the Debug default there) compiles it; ghostty builds
+    // its own artifacts with LLVM for the same reason.
     const exe = b.addExecutable(.{
         .name = "architect",
         .root_module = exe_mod,
+        .use_llvm = true,
     });
     const mcp_exe = b.addExecutable(.{
         .name = "architect-mcp",
@@ -154,15 +164,14 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
 
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
 
     const exe_unit_tests = b.addTest(.{
         .root_module = exe_mod,
+        .use_llvm = true,
     });
     const mcp_unit_tests = b.addTest(.{
         .root_module = mcp_mod,
@@ -180,7 +189,7 @@ pub fn build(b: *std.Build) void {
     // multiple orders of magnitude slower on x86 Linux runners.
     const zwanzig = b.dependency("zwanzig", .{
         .target = b.graph.host,
-        .optimize = .ReleaseFast,
+        .optimize = .fast,
     });
     const run_zwanzig = b.addRunArtifact(zwanzig.artifact("zwanzig"));
     const target_triple = b.fmt("{s}-{s}", .{
@@ -199,7 +208,7 @@ fn addTranslateCModule(
     name: []const u8,
     header: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) *std.Build.Step.TranslateC {
     const translate_c = b.addTranslateC(.{
         .root_source_file = b.path(header),

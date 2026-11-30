@@ -1138,7 +1138,7 @@ pub const StoryOverlayComponent = struct {
 
         const max_len: usize = 120;
         if (prefix.len + 3 + base.len <= max_len) {
-            return std.fmt.allocPrint(self.allocator, "{s} \xe2\x80\x94 {s}", .{ prefix, base });
+            return self.allocator.print("{s} \xe2\x80\x94 {s}", .{ prefix, base });
         }
 
         if (max_len <= prefix.len + 3) {
@@ -1147,7 +1147,7 @@ pub const StoryOverlayComponent = struct {
 
         const tail_len = max_len - prefix.len - 3;
         const tail = base[base.len - tail_len ..];
-        return std.fmt.allocPrint(self.allocator, "{s} \xe2\x80\x94 ...{s}", .{ prefix, tail });
+        return self.allocator.print("{s} \xe2\x80\x94 ...{s}", .{ prefix, tail });
     }
 
     // --- Utilities ---

@@ -2106,7 +2106,7 @@ const QuitTeardownTask = struct {
     pty_master: posix.fd_t,
     agent_kind: session_state.AgentKind,
     slave_path_len: usize = 0,
-    slave_path: [posix.PATH_MAX + 1]u8 = [_]u8{0} ** (posix.PATH_MAX + 1),
+    slave_path: [posix.PATH_MAX + 1]u8 = @splat(0),
 
     fn slavePathZ(self: *const QuitTeardownTask) [:0]const u8 {
         return self.slave_path[0..self.slave_path_len :0];
@@ -2120,7 +2120,7 @@ const QuitTeardownWorker = struct {
 
     fn run(self: *QuitTeardownWorker) void {
         defer self.done.store(true, .seq_cst);
-        var threads: [grid_layout.max_terminals]?std.Thread = [_]?std.Thread{null} ** grid_layout.max_terminals;
+        var threads: [grid_layout.max_terminals]?std.Thread = @splat(null);
         for (self.tasks, 0..) |*task, idx| {
             threads[idx] = std.Thread.spawn(.{}, runTask, .{ self.io, task }) catch |err| blk: {
                 log.warn("quit teardown: failed to spawn parallel task for session {d}: {}", .{ task.session_idx, err });
@@ -2253,7 +2253,7 @@ fn foregroundPgrp(slave_path_z: [:0]const u8, shell_pid: posix.pid_t) ?posix.pid
 fn drainQuitCaptureOutput(io: std.Io, tasks: []const QuitTeardownTask, sessions: []const *SessionState) void {
     if (tasks.len == 0) return;
 
-    var last_capture_lengths: [grid_layout.max_terminals]usize = [_]usize{0} ** grid_layout.max_terminals;
+    var last_capture_lengths: [grid_layout.max_terminals]usize = @splat(0);
     for (tasks, 0..) |task, idx| {
         last_capture_lengths[idx] = sessions[task.session_idx].quitCaptureBytes().len;
     }
@@ -2297,7 +2297,7 @@ fn startQuitFlow(
     sessions: []*SessionState,
     overlay: *ui_mod.quit_blocking_overlay.QuitBlockingOverlayComponent,
 ) bool {
-    if (builtin.os.tag != .macos) return true;
+    if (builtin.target.os.tag != .macos) return true;
     if (quit_state.active) return false;
     const started = quit_state.start(io, sessions) catch |err| {
         log.warn("quit teardown: failed to start worker thread: {}", .{err});
@@ -2414,7 +2414,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     defer grid.deinit();
 
     // Load persisted terminals to determine initial grid size
-    const restored_entries = if (builtin.os.tag == .macos) persistence.terminal_entries.items else &[_]config_mod.Persistence.TerminalEntry{};
+    const restored_entries = if (builtin.target.os.tag == .macos) persistence.terminal_entries.items else &[_]config_mod.Persistence.TerminalEntry{};
     const restored_limit = @min(restored_entries.len, grid_layout.max_terminals);
     const restored_slice = restored_entries[0..restored_limit];
 
@@ -2500,7 +2500,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     var text_input_active = true;
     var input_source_tracker = macos_input.InputSourceTracker.init();
     defer input_source_tracker.deinit();
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         input_source_tracker.capture() catch |err| {
             log.warn("Failed to capture input source: {}", .{err});
         };
@@ -2822,7 +2822,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
             }
             if (sdl_mouse_workaround.mayStaleWindowPosition(event.type)) window_position_repair.check(sdl.window);
             var scaled_event = layout.scaleEventToRender(&event, scale_x, scale_y);
-            if (builtin.os.tag == .macos and scaled_event.type == c.SDL_EVENT_KEY_DOWN) {
+            if (builtin.target.os.tag == .macos and scaled_event.type == c.SDL_EVENT_KEY_DOWN) {
                 const key = scaled_event.key.key;
                 const mod = scaled_event.key.mod;
                 const has_gui = (mod & c.SDL_KMOD_GUI) != 0;
@@ -2891,7 +2891,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                 },
                 c.SDL_EVENT_WINDOW_CLOSE_REQUESTED => {
                     if (quit_teardown.active) continue;
-                    if (builtin.os.tag == .macos and window_close_suppress_countdown > 0) {
+                    if (builtin.target.os.tag == .macos and window_close_suppress_countdown > 0) {
                         // Reset immediately so we only suppress this close request.
                         window_close_suppress_countdown = 0;
                         continue;
@@ -2961,7 +2961,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                     markPersistenceDirty(&persistence_dirty, &persistence_dirty_since_ms, now);
                 },
                 c.SDL_EVENT_WINDOW_FOCUS_LOST => {
-                    if (builtin.os.tag == .macos) {
+                    if (builtin.target.os.tag == .macos) {
                         if (text_input_active) {
                             platform.stopTextInput(sdl.window);
                             text_input_active = false;
@@ -2970,7 +2970,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                     ime_composition.reset();
                 },
                 c.SDL_EVENT_WINDOW_FOCUS_GAINED => {
-                    if (builtin.os.tag == .macos) {
+                    if (builtin.target.os.tag == .macos) {
                         input_source_tracker.restore() catch |err| {
                             log.warn("Failed to restore input source: {}", .{err});
                         };
@@ -2983,7 +2983,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                     }
                 },
                 c.SDL_EVENT_KEYMAP_CHANGED => {
-                    if (builtin.os.tag == .macos) {
+                    if (builtin.target.os.tag == .macos) {
                         input_source_tracker.capture() catch |err| {
                             log.warn("Failed to capture input source: {}", .{err});
                         };
@@ -3797,7 +3797,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                     defer allocator.free(config_path);
                     if (config.ui.show_hotkey_feedback) ui.showHotkey("⌘,", now);
 
-                    if (builtin.os.tag == .macos) {
+                    if (builtin.target.os.tag == .macos) {
                         _ = proc.spawnDetached(io, &.{ "open", "-t", config_path }) catch |err| {
                             std.debug.print("Failed to open config file: {}\n", .{err});
                         };
@@ -3967,7 +3967,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                 session_interaction_component.setAttention(cd_action.session, false, now);
 
                 const basename = std.fs.path.basename(cd_action.path);
-                const toast_msg_buf: ?[]u8 = std.fmt.allocPrint(allocator, "Changed to {s}", .{basename}) catch |err| blk: {
+                const toast_msg_buf: ?[]u8 = allocator.print("Changed to {s}", .{basename}) catch |err| blk: {
                     log.warn("failed to allocate cd toast: {}", .{err});
                     break :blk null;
                 };
@@ -4291,7 +4291,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         next_wait_timeout_ms = frame_schedule.waitTimeoutMs(plan.wait, frame_end_ns);
     }
 
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         const now = clock.nowMillis(io);
         for (sessions) |session| {
             session.updateCwd(now);

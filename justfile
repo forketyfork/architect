@@ -1,15 +1,11 @@
 default:
     @just --list
 
+# Prefetch the eager build dependencies; lazy ones are fetched on first build.
+# `zig fetch` is not used: Zig 0.17 caches a tarball it cannot read back
+# (https://codeberg.org/ziglang/zig/issues/37053).
 setup:
-    #!/usr/bin/env bash
-    # Pre-fetch ghostty tarball into the Zig cache (no checkout needed)
-    url=$(sed -n 's/.*\.url *= *"\(.*\)".*/\1/p' build.zig.zon | head -1)
-    if [ -z "$url" ]; then
-        echo "ghostty URL not found in build.zig.zon" >&2
-        exit 1
-    fi
-    zig fetch --global-cache-dir .zig-cache "$url"
+    zig build --fetch
 
 build:
     zig build
