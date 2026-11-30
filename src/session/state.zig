@@ -1713,7 +1713,8 @@ test "parseArgv matches agent name in argv[1] (Node.js wrapper)" {
             pos += argv0.len;
             pos += 1; // null after argv0
             @memcpy(buf[pos..][0..argv1.len], argv1);
-            // The array is returned by value; zwanzig reports every by-value array return as a stack escape.
+            // The array is returned by value; zwanzig reports every by-value array return as a stack escape
+            // (https://github.com/forketyfork/zwanzig/issues/134).
             // zwanzig-disable-next-line: stack-escape-engine
             return buf;
         }
@@ -1747,7 +1748,8 @@ test "parseArgv matches agent name in exec_path (bundled runtime)" {
             pos += exec.len;
             pos += 1;
             @memcpy(buf[pos..][0..argv0.len], argv0);
-            // The array is returned by value; zwanzig reports every by-value array return as a stack escape.
+            // The array is returned by value; zwanzig reports every by-value array return as a stack escape
+            // (https://github.com/forketyfork/zwanzig/issues/134).
             // zwanzig-disable-next-line: stack-escape-engine
             return buf;
         }
