@@ -225,6 +225,7 @@ The `<= len` pattern is only correct when `pos` represents a position *after* pr
 
 ## Repo Notes
 - Architect is a Zig app using the ghostty-vt dependency fetched via the Zig package manager; avoid reintroducing a checked-out `ghostty/` path assumption.
+- Every artifact whose module imports ghostty-vt must set `.use_llvm = true`: Zig's self-hosted x86_64 backend (the Debug default on x86_64 Linux) miscompiles ghostty-vt's vectorized code, and the tests crash with general protection faults only on the Linux CI job.
 - ghostty-vt dirty bits (`Terminal.flags.dirty`, `Screen.dirty`, `Page.dirty`, `Row.dirty`) are consumed and cleared only by the renderer after refreshing a session's cache texture. Never clear them anywhere else, and never bump `render_epoch` for output that did not change them.
 - User config lives in `~/.config/architect/config.toml`. Maintain compatibility or add migrations when changing config shape.
 - `just` commands mirror zig builds (`just build`, `just run`, `just test`, `just ci`); use them when adjusting CI scripts or docs.
