@@ -22,3 +22,4 @@ zig-pkg/
 .tmp/
 .playwright-mcp/
 .idea/
+__pycache__/
