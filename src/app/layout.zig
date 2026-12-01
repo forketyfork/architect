@@ -183,13 +183,13 @@ pub fn applyTerminalResize(
     sizes: Sizes,
     full_set: FullSet,
 ) bool {
-    const grid_size = pty_mod.winsize{
+    const grid_size = pty_mod.Winsize{
         .ws_row = sizes.grid.rows,
         .ws_col = sizes.grid.cols,
         .ws_xpixel = sizes.grid.width_px,
         .ws_ypixel = sizes.grid.height_px,
     };
-    const full_size = pty_mod.winsize{
+    const full_size = pty_mod.Winsize{
         .ws_row = sizes.full.rows,
         .ws_col = sizes.full.cols,
         .ws_xpixel = sizes.full.width_px,
@@ -252,7 +252,7 @@ pub fn applyTerminalResize(
     return terminal_resized;
 }
 
-fn isDeccolmWidthOverride(terminal: *const ghostty_vt.Terminal, target: pty_mod.winsize) bool {
+fn isDeccolmWidthOverride(terminal: *const ghostty_vt.Terminal, target: pty_mod.Winsize) bool {
     if (!terminal.modes.get(.enable_mode_3)) return false;
     return (terminal.cols == 80 or terminal.cols == 132) and terminal.cols != target.ws_col;
 }
@@ -262,7 +262,7 @@ fn resizeTerminal(
     terminal: *ghostty_vt.Terminal,
     cols: u16,
     rows: u16,
-    size: pty_mod.winsize,
+    size: pty_mod.Winsize,
 ) !void {
     try terminal.resize(allocator, .{ .cols = cols, .rows = rows });
     terminal.width_px = @intCast(size.ws_xpixel);
@@ -274,7 +274,7 @@ fn resizeTerminal(
 
 fn updateTerminalPixelSize(
     terminal: *ghostty_vt.Terminal,
-    size: pty_mod.winsize,
+    size: pty_mod.Winsize,
 ) void {
     terminal.width_px = @intCast(size.ws_xpixel);
     terminal.height_px = @intCast(size.ws_ypixel);
@@ -343,7 +343,7 @@ const TestSessionFixture = struct {
 
 fn initSpawnedTestSession(
     allocator: std.mem.Allocator,
-    pty_size: pty_mod.winsize,
+    pty_size: pty_mod.Winsize,
     terminal_cols: u16,
     terminal_rows: u16,
 ) !TestSessionFixture {
@@ -392,7 +392,7 @@ fn testTerminal(session: *SessionState) !*ghostty_vt.Terminal {
 
 test "applyTerminalResize preserves DECCOLM width while layout target is unchanged" {
     const allocator = std.testing.allocator;
-    const target = pty_mod.winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
+    const target = pty_mod.Winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
     var fixture = try initSpawnedTestSession(allocator, target, 80, 24);
     defer fixture.deinit(allocator);
 
@@ -410,7 +410,7 @@ test "applyTerminalResize preserves DECCOLM width while layout target is unchang
 
 test "applyTerminalResize preserves DECCOLM width on row-only layout changes" {
     const allocator = std.testing.allocator;
-    const old_target = pty_mod.winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
+    const old_target = pty_mod.Winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
     var fixture = try initSpawnedTestSession(allocator, old_target, 80, 24);
     defer fixture.deinit(allocator);
 
@@ -434,7 +434,7 @@ test "applyTerminalResize preserves DECCOLM width on row-only layout changes" {
 
 test "applyTerminalResize preserves DECCOLM width on pixel-only layout changes" {
     const allocator = std.testing.allocator;
-    const old_target = pty_mod.winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
+    const old_target = pty_mod.Winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
     var fixture = try initSpawnedTestSession(allocator, old_target, 80, 24);
     defer fixture.deinit(allocator);
 
@@ -463,7 +463,7 @@ test "applyTerminalResize preserves DECCOLM width on pixel-only layout changes" 
 
 test "applyTerminalResize resets DECCOLM width when layout target changes" {
     const allocator = std.testing.allocator;
-    const old_target = pty_mod.winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
+    const old_target = pty_mod.Winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
     var fixture = try initSpawnedTestSession(allocator, old_target, 80, 24);
     defer fixture.deinit(allocator);
 
@@ -481,7 +481,7 @@ test "applyTerminalResize resets DECCOLM width when layout target changes" {
 
 test "applyTerminalResize corrects non-DECCOLM terminal width drift" {
     const allocator = std.testing.allocator;
-    const target = pty_mod.winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
+    const target = pty_mod.Winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
     var fixture = try initSpawnedTestSession(allocator, target, 80, 24);
     defer fixture.deinit(allocator);
 
@@ -499,7 +499,7 @@ test "applyTerminalResize corrects non-DECCOLM terminal width drift" {
 // draws in response to SIGWINCH, live, the way Ghostty does.
 test "applyTerminalResize makes the session renderable immediately" {
     const allocator = std.testing.allocator;
-    const target = pty_mod.winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
+    const target = pty_mod.Winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
     var fixture = try initSpawnedTestSession(allocator, target, 100, 24);
     defer fixture.deinit(allocator);
 
@@ -513,7 +513,7 @@ test "applyTerminalResize makes the session renderable immediately" {
 
 test "applyTerminalResize reports no change when the cell count already matches" {
     const allocator = std.testing.allocator;
-    const target = pty_mod.winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
+    const target = pty_mod.Winsize{ .ws_col = 100, .ws_row = 24, .ws_xpixel = 1000, .ws_ypixel = 480 };
     var fixture = try initSpawnedTestSession(allocator, target, 100, 24);
     defer fixture.deinit(allocator);
 
@@ -548,7 +548,7 @@ test "terminal resize preserves prompt contents when shell does not redraw" {
     defer allocator.free(before);
     try std.testing.expectEqualStrings("ABCDE\n> echo", before);
 
-    const size = pty_mod.winsize{ .ws_col = 20, .ws_row = 3, .ws_xpixel = 200, .ws_ypixel = 60 };
+    const size = pty_mod.Winsize{ .ws_col = 20, .ws_row = 3, .ws_xpixel = 200, .ws_ypixel = 60 };
     try resizeTerminal(allocator, &terminal, 20, 3, size);
 
     const after = try terminal.plainString(allocator);
@@ -576,7 +576,7 @@ test "terminal resize clears semantic prompt when shell redraws prompt" {
     try screen.testWriteString("echo");
 
     terminal.flags.shell_redraws_prompt = .true;
-    const size = pty_mod.winsize{ .ws_col = 20, .ws_row = 3, .ws_xpixel = 200, .ws_ypixel = 60 };
+    const size = pty_mod.Winsize{ .ws_col = 20, .ws_row = 3, .ws_xpixel = 200, .ws_ypixel = 60 };
     try resizeTerminal(allocator, &terminal, 20, 3, size);
     try std.testing.expectEqual(.true, terminal.flags.shell_redraws_prompt);
 

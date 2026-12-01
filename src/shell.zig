@@ -1033,7 +1033,7 @@ pub const Shell = struct {
     const name_session: [:0]const u8 = "ARCHITECT_SESSION_ID\x00";
     const name_sock: [:0]const u8 = "ARCHITECT_NOTIFY_SOCK\x00";
 
-    pub fn spawn(io: std.Io, shell_path: []const u8, size: pty_mod.winsize, session_id: [:0]const u8, notify_sock: [:0]const u8, working_dir: ?[:0]const u8) SpawnError!Shell {
+    pub fn spawn(io: std.Io, shell_path: []const u8, size: pty_mod.Winsize, session_id: [:0]const u8, notify_sock: [:0]const u8, working_dir: ?[:0]const u8) SpawnError!Shell {
         // Ensure terminfo is set up (parent process, before fork)
         ensureTerminfoSetup(io);
         ensureArchitectCommandSetup(io);
@@ -1086,7 +1086,6 @@ pub const Shell = struct {
             // Try working_dir first, fall back to HOME.
             const target_dir = working_dir orelse env.get("HOME");
             if (target_dir) |dir| {
-                // zwanzig-disable: empty-catch-engine
                 // Errors are intentionally ignored: we're in a forked child process where
                 // logging is impractical, and chdir failure is non-fatal (shell starts in
                 // the parent's cwd instead).
