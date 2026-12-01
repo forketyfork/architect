@@ -85,8 +85,8 @@ var next_session_id = std.atomic.Value(usize).init(0);
 /// ghostty upgrades; sizing from the type keeps this correct.
 pub fn anyDirtyBit(dirty: anytype) bool {
     const T = @TypeOf(dirty);
-    const int_type = @Int(.unsigned, @bitSizeOf(T));
-    return @as(int_type, @bitCast(dirty)) != 0;
+    const IntType = @Int(.unsigned, @bitSizeOf(T));
+    return @as(IntType, @bitCast(dirty)) != 0;
 }
 
 const RowRegion = enum { active, viewport };
@@ -1713,8 +1713,6 @@ test "parseArgv matches agent name in argv[1] (Node.js wrapper)" {
             pos += argv0.len;
             pos += 1; // null after argv0
             @memcpy(buf[pos..][0..argv1.len], argv1);
-            // The array is returned by value; zwanzig reports every by-value array return as a stack escape.
-            // zwanzig-disable-next-line: stack-escape-engine
             return buf;
         }
     };
@@ -1747,8 +1745,6 @@ test "parseArgv matches agent name in exec_path (bundled runtime)" {
             pos += exec.len;
             pos += 1;
             @memcpy(buf[pos..][0..argv0.len], argv0);
-            // The array is returned by value; zwanzig reports every by-value array return as a stack escape.
-            // zwanzig-disable-next-line: stack-escape-engine
             return buf;
         }
     };

@@ -2,7 +2,7 @@
     .name = .architect,
     .version = "0.1.0",
     .fingerprint = 0x3a466a9634a65f7c,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .ghostty = .{
             .url = "https://github.com/ghostty-org/ghostty/archive/573c4a21e02311ae87844af26b6a7a179f82858e.tar.gz",
@@ -17,8 +17,8 @@
             .hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc",
         },
         .zwanzig = .{
-            .url = "https://github.com/forketyfork/zwanzig/archive/refs/tags/v0.16.0.tar.gz",
-            .hash = "zwanzig-0.16.0-oiXZliCmGQBfIXvHYbDKOKSoxxBp5Uignu6SkDH1SeF1",
+            .url = "https://github.com/forketyfork/zwanzig/archive/refs/tags/v0.17.0.tar.gz",
+            .hash = "zwanzig-0.17.0-oiXZll0UGwCY94TWehkLkhZDh2yQsBHHkIVXEep0mQHd",
         },
     },
     .paths = .{

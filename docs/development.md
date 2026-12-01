@@ -35,7 +35,7 @@ This document covers local setup, build/test commands, and release steps.
 
 3. Verify the environment:
    ```bash
-   zig version  # Should show 0.17.0 (the version zwanzig v0.16.0 accepts)
+   zig version  # Should show 0.17.1 (the version zwanzig v0.17.0 accepts)
    just --list  # Show available commands
    ```
 
@@ -72,7 +72,7 @@ zig build run -- --log-dir .tmp/architect-debug-logs
 ## Dependencies and Tooling
 
 - **ghostty-vt** is fetched as a pinned tarball via the Zig package manager (`build.zig.zon`).
-- **Zwanzig v0.16.0** is pinned as a Zig build dependency and runs as a host-targeted `ReleaseFast` build tool through `zig build lint`. Architect passes its requested target architecture and operating system to Zwanzig for target-aware analysis.
+- **Zwanzig v0.17.0** is pinned as a Zig build dependency and runs as a host-targeted `ReleaseFast` build tool through `zig build lint`. Architect passes its requested target architecture and operating system to Zwanzig for target-aware analysis.
 - **SDL3** and **SDL3_ttf** are provided by Nix. SDL3 is pinned to 3.4.18 via `overlays/sdl3-3-4-18.nix` with binaries cached in the public `forketyfork` Cachix to avoid rebuilds.
   When bumping SDL, re-check the workaround in `src/platform/sdl_mouse_workaround.zig` against the new SDL's Cocoa sources; its `verified_sdl_version` test fails until you either delete the workaround or bump the constant.
 

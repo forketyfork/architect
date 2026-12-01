@@ -46,7 +46,7 @@
             just
             ruff
             shellcheck
-            zig.packages.${system}."0.17.0"
+            zig.packages.${system}."0.17.1"
             pkg-config
             gw
           ];
