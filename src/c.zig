@@ -1,5 +1,6 @@
 // Minimal re-export layer that keeps the translated SDL symbols in one place
 // so the rest of the codebase can `@import("c.zig")` without repeating names.
+// Every name below is an SDL C API identifier, kept verbatim so call sites read like the SDL docs.
 // zwanzig-disable: identifier-style
 const c_import = @import("c_sdl");
 

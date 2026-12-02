@@ -1,3 +1,5 @@
+// The bindings below mirror CoreFoundation, Carbon and Objective-C runtime names, and the extern
+// ones are linker symbols, so they keep Apple's spelling.
 // zwanzig-disable: identifier-style
 const builtin = @import("builtin");
 

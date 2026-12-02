@@ -97,11 +97,11 @@
         "systems": "systems_2"
       },
       "locked": {
-        "lastModified": 1795954543,
-        "narHash": "sha256-DS1YX2SI1mkcf3s5ZQZ9Z8zByuWdyO4nsw76nvfeexE=",
+        "lastModified": 1796041056,
+        "narHash": "sha256-j48Xky+iYytd0J0c51LJu69DLt7RIGm6MTa7of4A/k4=",
         "owner": "mitchellh",
         "repo": "zig-overlay",
-        "rev": "ab9e26090f49f81f3ed4737b817999011ea176a4",
+        "rev": "7c61f27dcdd9fa7ba6f79597c00038debc3227b9",
         "type": "github"
       },
       "original": {

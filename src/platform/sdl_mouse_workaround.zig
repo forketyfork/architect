@@ -1,4 +1,3 @@
-// zwanzig-disable: identifier-style
 //! WORKAROUND for an SDL bug on macOS 26+. Re-check on every SDL upgrade:
 //! the `verified_sdl_version` test fails until someone does.
 //!
@@ -65,7 +64,7 @@ pub fn mayStaleWindowPosition(event_type: u32) bool {
 
 /// Hand-written AppKit/CoreGraphics bindings, for the same reasons given in
 /// `macos_input_source.zig`.
-const appkit = if (is_macos) struct {
+const AppKit = if (is_macos) struct {
     pub const NSPoint = extern struct { x: f64, y: f64 };
     pub const NSRect = extern struct { x: f64, y: f64, w: f64, h: f64 };
     pub const NSOperatingSystemVersion = extern struct { major: isize, minor: isize, patch: isize };
@@ -79,6 +78,8 @@ const appkit = if (is_macos) struct {
     extern fn objc_msgSend_stret() callconv(.c) void;
     pub const msg_send_rect_entry = if (builtin.target.cpu.arch == .x86_64) &objc_msgSend_stret else &objc_msgSend;
 
+    // The extern declaration names the linker symbol, so it keeps Apple's spelling.
+    // zwanzig-disable-next-line: identifier-style
     pub extern const NSWindowDidMoveNotification: ?*anyopaque;
 
     pub extern fn CGMainDisplayID() callconv(.c) u32;
@@ -119,16 +120,16 @@ pub const WindowPositionRepair = if (is_macos) struct {
             log.warn("no NSWindow for the SDL window: {s}; stale window positions stay unrepaired", .{c.SDL_GetError()});
             return .{};
         };
-        const center_class = appkit.objc_getClass("NSNotificationCenter");
-        const sel_default_center = appkit.sel("defaultCenter");
-        const sel_frame = appkit.sel("frame");
-        const sel_content_rect = appkit.sel("contentRectForFrameRect:");
-        const sel_post = appkit.sel("postNotificationName:object:");
+        const center_class = AppKit.objc_getClass("NSNotificationCenter");
+        const sel_default_center = AppKit.sel("defaultCenter");
+        const sel_frame = AppKit.sel("frame");
+        const sel_content_rect = AppKit.sel("contentRectForFrameRect:");
+        const sel_post = AppKit.sel("postNotificationName:object:");
         if (center_class == null or sel_default_center == null or sel_frame == null or sel_content_rect == null or sel_post == null) {
             log.warn("failed to look up AppKit classes or selectors; stale window positions stay unrepaired", .{});
             return .{};
         }
-        const center = appkit.msgSendId(center_class, sel_default_center) orelse {
+        const center = AppKit.msgSendId(center_class, sel_default_center) orelse {
             log.warn("no default NSNotificationCenter; stale window positions stay unrepaired", .{});
             return .{};
         };
@@ -151,7 +152,7 @@ pub const WindowPositionRepair = if (is_macos) struct {
 
         // SDL listens for this notification as the window's delegate (or as an
         // explicit observer) and recomputes window->x/y in `windowDidMove:`.
-        @as(appkit.MsgSendPost, @ptrCast(&appkit.objc_msgSend))(self.notification_center, self.sel_post, appkit.NSWindowDidMoveNotification, self.nswindow);
+        @as(AppKit.MsgSendPost, @ptrCast(&AppKit.objc_msgSend))(self.notification_center, self.sel_post, AppKit.NSWindowDidMoveNotification, self.nswindow);
 
         const remaining = self.currentOffset(window) orelse return;
         if (remaining.isZero()) {
@@ -179,11 +180,11 @@ pub const WindowPositionRepair = if (is_macos) struct {
     /// The content area's top-left corner in SDL's global coordinates,
     /// computed like `windowDidMove:` but with the current main display height.
     fn realContentOrigin(self: *const WindowPositionRepair) Point {
-        const msg_send_rect = @as(appkit.MsgSendRect, @ptrCast(appkit.msg_send_rect_entry));
-        const msg_send_rect_rect = @as(appkit.MsgSendRectRect, @ptrCast(appkit.msg_send_rect_entry));
+        const msg_send_rect = @as(AppKit.MsgSendRect, @ptrCast(AppKit.msg_send_rect_entry));
+        const msg_send_rect_rect = @as(AppKit.MsgSendRectRect, @ptrCast(AppKit.msg_send_rect_entry));
         const frame = msg_send_rect(self.nswindow, self.sel_frame);
         const content = msg_send_rect_rect(self.nswindow, self.sel_content_rect, frame);
-        const main_height: f64 = @floatFromInt(appkit.CGDisplayPixelsHigh(appkit.CGMainDisplayID()));
+        const main_height: f64 = @floatFromInt(AppKit.CGDisplayPixelsHigh(AppKit.CGMainDisplayID()));
         return .{
             .x = @floatCast(content.x),
             .y = @floatCast(main_height - content.y - content.h),
@@ -192,11 +193,11 @@ pub const WindowPositionRepair = if (is_macos) struct {
 
     /// Mirrors SDL's `@available(macOS 26.0, *)` guard in `mouseMoved:`.
     fn sdlUsesCachedWindowPosition() bool {
-        const class = appkit.objc_getClass("NSProcessInfo") orelse return false;
-        const sel_process_info = appkit.sel("processInfo") orelse return false;
-        const sel_at_least = appkit.sel("isOperatingSystemAtLeastVersion:") orelse return false;
-        const process_info = appkit.msgSendId(class, sel_process_info) orelse return false;
-        const msg_send_version = @as(appkit.MsgSendVersionBool, @ptrCast(&appkit.objc_msgSend));
+        const class = AppKit.objc_getClass("NSProcessInfo") orelse return false;
+        const sel_process_info = AppKit.sel("processInfo") orelse return false;
+        const sel_at_least = AppKit.sel("isOperatingSystemAtLeastVersion:") orelse return false;
+        const process_info = AppKit.msgSendId(class, sel_process_info) orelse return false;
+        const msg_send_version = @as(AppKit.MsgSendVersionBool, @ptrCast(&AppKit.objc_msgSend));
         return msg_send_version(process_info, sel_at_least, .{ .major = 26, .minor = 0, .patch = 0 }) != 0;
     }
 } else struct {
@@ -260,16 +261,16 @@ const TestWindow = if (is_macos) struct {
     /// Moves the NSWindow while SDL's delegate is detached, so SDL never sees
     /// the move: the same stale cache a mis-converted move notification leaves.
     fn moveBehindSdlsBack(self: TestWindow, repair: *const WindowPositionRepair, dx: f64, dy: f64) !void {
-        const sel_delegate = appkit.sel("delegate");
-        const sel_set_delegate = appkit.sel("setDelegate:");
-        const sel_set_frame_origin = appkit.sel("setFrameOrigin:");
-        const delegate = appkit.msgSendId(repair.nswindow, sel_delegate) orelse return error.TestUnexpectedResult;
+        const sel_delegate = AppKit.sel("delegate");
+        const sel_set_delegate = AppKit.sel("setDelegate:");
+        const sel_set_frame_origin = AppKit.sel("setFrameOrigin:");
+        const delegate = AppKit.msgSendId(repair.nswindow, sel_delegate) orelse return error.TestUnexpectedResult;
 
         const MsgSendSetId = *const fn (?*anyopaque, ?*anyopaque, ?*anyopaque) callconv(.c) void;
-        const MsgSendSetPoint = *const fn (?*anyopaque, ?*anyopaque, appkit.NSPoint) callconv(.c) void;
-        const set_delegate = @as(MsgSendSetId, @ptrCast(&appkit.objc_msgSend));
-        const set_origin = @as(MsgSendSetPoint, @ptrCast(&appkit.objc_msgSend));
-        const frame = @as(appkit.MsgSendRect, @ptrCast(appkit.msg_send_rect_entry))(repair.nswindow, repair.sel_frame);
+        const MsgSendSetPoint = *const fn (?*anyopaque, ?*anyopaque, AppKit.NSPoint) callconv(.c) void;
+        const set_delegate = @as(MsgSendSetId, @ptrCast(&AppKit.objc_msgSend));
+        const set_origin = @as(MsgSendSetPoint, @ptrCast(&AppKit.objc_msgSend));
+        const frame = @as(AppKit.MsgSendRect, @ptrCast(AppKit.msg_send_rect_entry))(repair.nswindow, repair.sel_frame);
 
         set_delegate(repair.nswindow, sel_set_delegate, null);
         set_origin(repair.nswindow, sel_set_frame_origin, .{ .x = frame.x + dx, .y = frame.y + dy });

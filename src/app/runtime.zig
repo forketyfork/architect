@@ -2586,7 +2586,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
 
     // All sessions seed at grid-cell size. The first applyTerminalLayoutIfSizeChanged
     // promotes the focused session to full size if the initial view is Full.
-    const size = pty_mod.winsize{
+    const size = pty_mod.Winsize{
         .ws_row = initial_sizes.grid.rows,
         .ws_col = initial_sizes.grid.cols,
         .ws_xpixel = @intCast(usable_width),

@@ -85,8 +85,8 @@ var next_session_id = std.atomic.Value(usize).init(0);
 /// ghostty upgrades; sizing from the type keeps this correct.
 pub fn anyDirtyBit(dirty: anytype) bool {
     const T = @TypeOf(dirty);
-    const int_type = @Int(.unsigned, @bitSizeOf(T));
-    return @as(int_type, @bitCast(dirty)) != 0;
+    const IntType = @Int(.unsigned, @bitSizeOf(T));
+    return @as(IntType, @bitCast(dirty)) != 0;
 }
 
 const RowRegion = enum { active, viewport };
@@ -196,7 +196,7 @@ pub const SessionState = struct {
     spawned: bool = false,
     dead: bool = false,
     shell_path: []const u8,
-    pty_size: pty_mod.winsize,
+    pty_size: pty_mod.Winsize,
     session_id_z: [session_id_buf_len:0]u8,
     notify_sock_z: [:0]const u8,
     allocator: std.mem.Allocator,
@@ -272,7 +272,7 @@ pub const SessionState = struct {
         io: std.Io,
         slot_index: usize,
         shell_path: []const u8,
-        size: pty_mod.winsize,
+        size: pty_mod.Winsize,
         notify_sock: [:0]const u8,
         theme: colors_mod.Theme,
         reader: ?*pty_reader_mod.PtyReader,
@@ -1365,7 +1365,7 @@ test "clearTerminalRenderDirty resets every dirty source" {
 
 test "clearRenderDirtyRows keeps terminal, screen, and page dirty bits" {
     const allocator = std.testing.allocator;
-    const size = pty_mod.winsize{
+    const size = pty_mod.Winsize{
         .ws_row = 3,
         .ws_col = 10,
         .ws_xpixel = 0,
@@ -1398,7 +1398,7 @@ test "SessionState assigns incrementing ids" {
     next_session_id.store(0, .seq_cst);
     const theme = colors_mod.Theme.default();
 
-    const size = pty_mod.winsize{
+    const size = pty_mod.Winsize{
         .ws_row = 24,
         .ws_col = 80,
         .ws_xpixel = 0,
@@ -1423,7 +1423,7 @@ test "checkAlive skips waitpid polling when a process watcher owns exit detectio
     const allocator = std.testing.allocator;
     const io = std.testing.io;
     const theme = colors_mod.Theme.default();
-    const size = pty_mod.winsize{
+    const size = pty_mod.Winsize{
         .ws_row = 24,
         .ws_col = 80,
         .ws_xpixel = 0,
@@ -1477,7 +1477,7 @@ test "checkAlive skips waitpid polling when a process watcher owns exit detectio
 test "despawn keeps active wait context alive until callback reclaims it" {
     const allocator = std.testing.allocator;
     const theme = colors_mod.Theme.default();
-    const size = pty_mod.winsize{
+    const size = pty_mod.Winsize{
         .ws_row = 24,
         .ws_col = 80,
         .ws_xpixel = 0,
@@ -1511,7 +1511,7 @@ test "despawn keeps active wait context alive until callback reclaims it" {
 test "resetForRespawn clears agent metadata" {
     const allocator = std.testing.allocator;
     const theme = colors_mod.Theme.default();
-    const size = pty_mod.winsize{
+    const size = pty_mod.Winsize{
         .ws_row = 24,
         .ws_col = 80,
         .ws_xpixel = 0,
@@ -1587,7 +1587,7 @@ test "cappedReadLen limits the final read to the remaining byte budget" {
 
 test "processOutput consumes a chunked 2026-wrapped frame from the ring buffer in one call" {
     const allocator = std.testing.allocator;
-    const size = pty_mod.winsize{
+    const size = pty_mod.Winsize{
         .ws_row = 24,
         .ws_col = 80,
         .ws_xpixel = 0,
@@ -1713,8 +1713,6 @@ test "parseArgv matches agent name in argv[1] (Node.js wrapper)" {
             pos += argv0.len;
             pos += 1; // null after argv0
             @memcpy(buf[pos..][0..argv1.len], argv1);
-            // The array is returned by value; zwanzig reports every by-value array return as a stack escape.
-            // zwanzig-disable-next-line: stack-escape-engine
             return buf;
         }
     };
@@ -1747,8 +1745,6 @@ test "parseArgv matches agent name in exec_path (bundled runtime)" {
             pos += exec.len;
             pos += 1;
             @memcpy(buf[pos..][0..argv0.len], argv0);
-            // The array is returned by value; zwanzig reports every by-value array return as a stack escape.
-            // zwanzig-disable-next-line: stack-escape-engine
             return buf;
         }
     };
@@ -1868,7 +1864,7 @@ test "commNamesShell compares the executable name, truncated like p_comm" {
 test "a program that replaced the shell through exec counts as a foreground process" {
     if (builtin.target.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const size = pty_mod.winsize{ .ws_row = 24, .ws_col = 80, .ws_xpixel = 0, .ws_ypixel = 0 };
+    const size = pty_mod.Winsize{ .ws_row = 24, .ws_col = 80, .ws_xpixel = 0, .ws_ypixel = 0 };
     var session = try SessionState.init(allocator, std.testing.io, 0, "/bin/sh", size, "sock", colors_mod.Theme.default(), null);
     defer session.deinit(allocator);
     try session.ensureSpawned();

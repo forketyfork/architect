@@ -7,8 +7,7 @@ const posix_util = @import("posix_util.zig");
 
 const log = std.log.scoped(.pty);
 
-// zwanzig-disable: identifier-style
-pub const winsize = extern struct {
+pub const Winsize = extern struct {
     ws_row: u16 = 24,
     ws_col: u16 = 80,
     ws_xpixel: u16 = 800,
@@ -41,7 +40,7 @@ const PosixPty = struct {
 
     pub const OpenError = error{OpenptyFailed};
 
-    pub fn open(size: winsize) OpenError!Pty {
+    pub fn open(size: Winsize) OpenError!Pty {
         var size_copy = size;
 
         // openpty gives us a connected master/slave pair with the requested
@@ -110,12 +109,12 @@ const PosixPty = struct {
 
     pub const SetSizeError = error{IoctlFailed};
 
-    pub fn setSize(self: *Pty, size: winsize) SetSizeError!void {
+    pub fn setSize(self: *Pty, size: Winsize) SetSizeError!void {
         if (c.ioctl(self.master, TIOCSWINSZ, @intFromPtr(&size)) < 0)
             return error.IoctlFailed;
     }
 
-    fn getSizeOnFd(fd: Fd, size: *winsize) bool {
+    fn getSizeOnFd(fd: Fd, size: *Winsize) bool {
         return c.ioctl(fd, TIOCGWINSZ, @intFromPtr(size)) == 0;
     }
 
@@ -168,7 +167,7 @@ test "setSize updates slave winsize via master ioctl" {
 
     try pty.setSize(.{ .ws_row = 40, .ws_col = 120, .ws_xpixel = 1200, .ws_ypixel = 800 });
 
-    var actual: winsize = undefined;
+    var actual: Winsize = undefined;
     try std.testing.expect(PosixPty.getSizeOnFd(pty.slave, &actual));
     try std.testing.expectEqual(@as(u16, 40), actual.ws_row);
     try std.testing.expectEqual(@as(u16, 120), actual.ws_col);

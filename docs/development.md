@@ -35,7 +35,7 @@ This document covers local setup, build/test commands, and release steps.
 
 3. Verify the environment:
    ```bash
-   zig version  # Should show 0.17.0 (the version zwanzig v0.16.0 accepts)
+   zig version  # Should show 0.17.1 (the version zwanzig v0.18.0 accepts)
    just --list  # Show available commands
    ```
 
@@ -72,7 +72,7 @@ zig build run -- --log-dir .tmp/architect-debug-logs
 ## Dependencies and Tooling
 
 - **ghostty-vt** is fetched as a pinned tarball via the Zig package manager (`build.zig.zon`).
-- **Zwanzig v0.16.0** is pinned as a Zig build dependency and runs as a host-targeted `ReleaseFast` build tool through `zig build lint`. Architect passes its requested target architecture and operating system to Zwanzig for target-aware analysis.
+- **Zwanzig v0.18.0** is pinned as a Zig build dependency and runs as a host-targeted `ReleaseFast` build tool through `zig build lint`. Architect passes its requested target architecture and operating system to Zwanzig for target-aware analysis.
 - **SDL3** and **SDL3_ttf** are provided by Nix. SDL3 is pinned to 3.4.18 via `overlays/sdl3-3-4-18.nix` with binaries cached in the public `forketyfork` Cachix to avoid rebuilds.
   When bumping SDL, re-check the workaround in `src/platform/sdl_mouse_workaround.zig` against the new SDL's Cocoa sources; its `verified_sdl_version` test fails until you either delete the workaround or bump the constant.
 
@@ -96,6 +96,8 @@ just test
 # or
 zig build test
 ```
+
+`just test` also runs the Python script tests (`scripts/test_*.py`); `zig build test` runs only the Zig tests.
 
 Tests live next to the code they cover. Zig only collects tests from files it
 actually analyzes, so **a new file with tests must be listed in the
@@ -160,6 +162,8 @@ git push origin v0.1.0
 The release workflow packages ad-hoc-signed app bundles with local `codesign --sign -`. It does not import macOS signing certificates, does not produce Developer ID-signed artifacts, and does not notarize the app. Release downloads therefore still require clearing the quarantine attribute after extraction, as described in the README installation instructions. You can also run the Release workflow manually with `workflow_dispatch` to validate the packaging flow before pushing a real release tag.
 
 Pull request CI (`.github/workflows/build.yml`) builds, tests, and lints on Linux, Apple Silicon, and Intel (`macos-15-intel`), so a problem that only affects one of the release targets shows up before the tag. The Intel jobs install Cachix from `nixpkgs-26.05-darwin` (`installCommand` in both workflows): the default Cachix installer has no prebuilt binary for x86_64-darwin and falls back to a nixpkgs that dropped that system in 26.11.
+
+After the binaries are built, the `update-formula` job downloads the tag's source tarball and runs `scripts/update_formula.py`, then opens a PR that updates `Formula/architect.rb`. The script sets the formula's `url` and `sha256` from the tarball and reads the Zig version the tag pins as `minimum_zig_version` in its own `build.zig.zon`. It sets the formula's Zig build dependency to plain `zig` when homebrew-core's `zig` is that minor release (same major.minor, patch at least the pin), and to `zig@X.Y` when that versioned formula is. When neither formula provides the pinned Zig, the script fails and the job fails with it; nothing falls back to a default, and the formula is left unchanged. Bumping Zig therefore needs no manual formula edit, but a release cannot update the formula until Homebrew ships the pinned Zig. `scripts/test_update_formula.py` covers the mapping and the formula edit on a fixture formula and runs as part of `just test`.
 
 Each release includes:
 - `architect-macos-arm64.tar.gz` - Apple Silicon
