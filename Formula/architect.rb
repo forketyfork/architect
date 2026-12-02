@@ -1,13 +1,13 @@
 class Architect < Formula
   desc "Terminal window manager with AI-powered workspace orchestration"
   homepage "https://github.com/forketyfork/architect"
-  url "https://github.com/forketyfork/architect/archive/refs/tags/v0.72.1.tar.gz"
-  sha256 "32864f9162d2fbdb600e8ca04eb3ed2cbcc0476f5020a348285b46b5145fc292"
+  url "https://github.com/forketyfork/architect/archive/refs/tags/v0.73.0.tar.gz"
+  sha256 "627a4bfae435a8b587a0a83375bd96dcf339d2852f4eea8996773c5391061a34"
   license "MIT"
 
   depends_on "pkg-config" => :build
   depends_on xcode: :build
-  depends_on "zig@0.16" => :build
+  depends_on "zig" => :build
   depends_on "sdl3"
   depends_on "sdl3_ttf"
 
