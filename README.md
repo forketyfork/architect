@@ -66,18 +66,11 @@ Architect solves this with a grid view that keeps all your agents visible, with 
 
 Download the latest release from the [releases page](https://github.com/forketyfork/architect/releases).
 
-**For Apple Silicon (M1/M2/M3/M4):**
+Architect supports Apple Silicon Macs only. Intel Macs are not supported: releases up to v0.73.0 include an Intel build, and later releases do not.
+
 ```bash
 curl -LO https://github.com/forketyfork/architect/releases/latest/download/architect-macos-arm64.tar.gz
 tar -xzf architect-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine Architect.app
-open Architect.app
-```
-
-**For Intel Macs:**
-```bash
-curl -LO https://github.com/forketyfork/architect/releases/latest/download/architect-macos-x86_64.tar.gz
-tar -xzf architect-macos-x86_64.tar.gz
 xattr -dr com.apple.quarantine Architect.app
 open Architect.app
 ```
@@ -87,7 +80,6 @@ open Architect.app
 * These GitHub release archives are ad-hoc signed so macOS can launch them locally, but they are not Developer ID signed or notarized.
 * Clear the quarantine attribute before first launch, or macOS may block the app.
 * The archive contains `Architect.app`. You can launch it with `open Architect.app` or run `./Architect.app/Contents/MacOS/architect` from the terminal. The MCP helper is bundled at `./Architect.app/Contents/MacOS/architect-mcp`. Keep the bundle contents intact.
-* Not sure which architecture? Run `uname -m` - if it shows `arm64`, use the ARM64 version; if it shows `x86_64`, use the Intel version.
 
 ### Homebrew (macOS)
 

@@ -5,6 +5,7 @@ class Architect < Formula
   sha256 "627a4bfae435a8b587a0a83375bd96dcf339d2852f4eea8996773c5391061a34"
   license "MIT"
 
+  depends_on arch: :arm64
   depends_on "pkg-config" => :build
   depends_on xcode: :build
   depends_on "zig" => :build
