@@ -12,17 +12,10 @@ permissions:
 
 jobs:
   build-macos:
-    strategy:
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-latest
-          - arch: x86_64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
-    # Backstop against a hung build (e.g. a stalled Zig compile on the Intel
-    # runner) so the job fails fast and frees the runner instead of sitting
-    # until the 6-hour Actions limit. A normal job finishes in well under 10m.
+    runs-on: macos-latest
+    # Backstop against a hung build so the job fails fast and frees the runner
+    # instead of sitting until the 6-hour Actions limit. A normal job finishes
+    # in well under 10m.
     timeout-minutes: 30
     env:
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/architect/.zig-cache
@@ -38,11 +31,6 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@v32.1.0
         with:
-          # Intel only: Nix 2.36 ships no x86_64-darwin binary, and the action's
-          # default installer is 2.36. 2.35.6 is the newest release below 2.36.
-          # An empty value keeps the default installer.
-          install_url: ${{ matrix.arch == 'x86_64' && 'https://releases.nixos.org/nix/nix-2.35.6/install' || '' }}
-          install_sha256: ${{ matrix.arch == 'x86_64' && '6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e' || '' }}
           extra_nix_config: |
             experimental-features = nix-command flakes
 
@@ -50,20 +38,15 @@ jobs:
         uses: actions/cache@v6
         with:
           path: architect/.zig-cache
-          key: zig-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('architect/build.zig.zon') }}
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('architect/build.zig.zon') }}
           restore-keys: |
-            zig-${{ runner.os }}-${{ matrix.arch }}-
+            zig-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Cache Nix store
         uses: cachix/cachix-action@v17
         with:
           name: forketyfork
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-          # Intel only: the default installer has no prebuilt cachix for
-          # x86_64-darwin and falls back to a nixpkgs that no longer supports
-          # that system (nixpkgs 26.11 dropped it). nixpkgs-26.05-darwin still
-          # does. An empty value keeps the default installer.
-          installCommand: ${{ matrix.arch == 'x86_64' && 'nix-env --quiet -j8 -iA cachix -f https://github.com/NixOS/nixpkgs/archive/b2af9429bfe9b95f6d76b5fc2788627978c5b4ff.tar.gz' || '' }}
 
       - name: Prefetch Zig dependencies
         timeout-minutes: 10
@@ -94,20 +77,20 @@ jobs:
           chmod +x scripts/bundle-macos.sh
           ./scripts/bundle-macos.sh zig-out/bin/architect release zig-out/bin/architect-mcp
           cd release
-          tar -czf architect-macos-${{ matrix.arch }}.tar.gz Architect.app
+          tar -czf architect-macos-arm64.tar.gz Architect.app
         working-directory: architect
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: architect-macos-${{ matrix.arch }}
-          path: architect/release/architect-macos-${{ matrix.arch }}.tar.gz
+          name: architect-macos-arm64
+          path: architect/release/architect-macos-arm64.tar.gz
 
       - name: Create Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
         with:
-          files: architect/release/architect-macos-${{ matrix.arch }}.tar.gz
+          files: architect/release/architect-macos-arm64.tar.gz
           draft: false
           prerelease: false
           generate_release_notes: true

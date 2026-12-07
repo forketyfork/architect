@@ -30,9 +30,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    # Backstop against a hung build on the Intel runner.
+    # Backstop against a hung build.
     timeout-minutes: 30
     env:
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/architect/.zig-cache
@@ -45,11 +45,6 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@v32.1.0
         with:
-          # Intel only: Nix 2.36 ships no x86_64-darwin binary, and the action's
-          # default installer is 2.36. 2.35.6 is the newest release below 2.36.
-          # An empty value keeps the default installer.
-          install_url: ${{ matrix.os == 'macos-15-intel' && 'https://releases.nixos.org/nix/nix-2.35.6/install' || '' }}
-          install_sha256: ${{ matrix.os == 'macos-15-intel' && '6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e' || '' }}
           extra_nix_config: |
             experimental-features = nix-command flakes
 
@@ -66,11 +61,6 @@ jobs:
         with:
           name: forketyfork
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-          # Intel only: the default installer has no prebuilt cachix for
-          # x86_64-darwin and falls back to a nixpkgs that no longer supports
-          # that system (nixpkgs 26.11 dropped it). nixpkgs-26.05-darwin still
-          # does. An empty value keeps the default installer.
-          installCommand: ${{ matrix.os == 'macos-15-intel' && 'nix-env --quiet -j8 -iA cachix -f https://github.com/NixOS/nixpkgs/archive/b2af9429bfe9b95f6d76b5fc2788627978c5b4ff.tar.gz' || '' }}
 
       - name: Prefetch Zig dependencies
         run: |

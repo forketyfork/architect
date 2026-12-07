@@ -32,6 +32,14 @@ const log = std.log.scoped(.sdl_mouse_workaround);
 
 const is_macos = builtin.target.os.tag == .macos;
 
+comptime {
+    // The Objective-C calls below use plain `objc_msgSend` for NSRect returns,
+    // which is only correct on arm64; x86_64 would need `objc_msgSend_stret`.
+    if (is_macos and builtin.target.cpu.arch != .aarch64) {
+        @compileError("macOS support is limited to Apple Silicon (aarch64)");
+    }
+}
+
 /// The SDL release whose Cocoa sources this workaround was checked against,
 /// in `SDL_GetVersion()` encoding.
 pub const verified_sdl_version: c_int = 3_004_018;
@@ -72,11 +80,6 @@ const AppKit = if (is_macos) struct {
     pub extern fn objc_getClass(name: [*:0]const u8) callconv(.c) ?*anyopaque;
     pub extern fn sel_registerName(name: [*:0]const u8) callconv(.c) ?*anyopaque;
     pub extern fn objc_msgSend() callconv(.c) void;
-    // x86_64 returns structs larger than 16 bytes through a hidden pointer,
-    // which shifts the receiver and selector, so it needs the _stret entry
-    // point. arm64 has no such variant.
-    extern fn objc_msgSend_stret() callconv(.c) void;
-    pub const msg_send_rect_entry = if (builtin.target.cpu.arch == .x86_64) &objc_msgSend_stret else &objc_msgSend;
 
     // The extern declaration names the linker symbol, so it keeps Apple's spelling.
     // zwanzig-disable-next-line: identifier-style
@@ -180,8 +183,8 @@ pub const WindowPositionRepair = if (is_macos) struct {
     /// The content area's top-left corner in SDL's global coordinates,
     /// computed like `windowDidMove:` but with the current main display height.
     fn realContentOrigin(self: *const WindowPositionRepair) Point {
-        const msg_send_rect = @as(AppKit.MsgSendRect, @ptrCast(AppKit.msg_send_rect_entry));
-        const msg_send_rect_rect = @as(AppKit.MsgSendRectRect, @ptrCast(AppKit.msg_send_rect_entry));
+        const msg_send_rect = @as(AppKit.MsgSendRect, @ptrCast(&AppKit.objc_msgSend));
+        const msg_send_rect_rect = @as(AppKit.MsgSendRectRect, @ptrCast(&AppKit.objc_msgSend));
         const frame = msg_send_rect(self.nswindow, self.sel_frame);
         const content = msg_send_rect_rect(self.nswindow, self.sel_content_rect, frame);
         const main_height: f64 = @floatFromInt(AppKit.CGDisplayPixelsHigh(AppKit.CGMainDisplayID()));
@@ -270,7 +273,7 @@ const TestWindow = if (is_macos) struct {
         const MsgSendSetPoint = *const fn (?*anyopaque, ?*anyopaque, AppKit.NSPoint) callconv(.c) void;
         const set_delegate = @as(MsgSendSetId, @ptrCast(&AppKit.objc_msgSend));
         const set_origin = @as(MsgSendSetPoint, @ptrCast(&AppKit.objc_msgSend));
-        const frame = @as(AppKit.MsgSendRect, @ptrCast(AppKit.msg_send_rect_entry))(repair.nswindow, repair.sel_frame);
+        const frame = @as(AppKit.MsgSendRect, @ptrCast(&AppKit.objc_msgSend))(repair.nswindow, repair.sel_frame);
 
         set_delegate(repair.nswindow, sel_set_delegate, null);
         set_origin(repair.nswindow, sel_set_frame_origin, .{ .x = frame.x + dx, .y = frame.y + dy });
