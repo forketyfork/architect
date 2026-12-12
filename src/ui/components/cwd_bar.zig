@@ -4,6 +4,7 @@ const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
+const text_render = @import("../text_render.zig");
 const font_cache = @import("../../font_cache.zig");
 const renderer_mod = @import("../../render/renderer.zig");
 const dpi = @import("../../dpi.zig");
@@ -346,18 +347,13 @@ pub const CwdBarComponent = struct {
                 break :blk null;
             };
 
-            const basename_surface = c.TTF_RenderText_Blended(cwd_font, title.ptr, title.len, text_color) orelse return;
-            defer c.SDL_DestroySurface(basename_surface);
-
-            const basename_texture = c.SDL_CreateTextureFromSurface(renderer, basename_surface) orelse return;
-
-            var basename_width_f: f32 = 0;
-            var basename_height_f: f32 = 0;
-            _ = c.SDL_GetTextureSize(basename_texture, &basename_width_f, &basename_height_f);
-
-            sc.basename_tex = basename_texture;
-            sc.basename_w = @intFromFloat(basename_width_f);
-            sc.basename_h = @intFromFloat(basename_height_f);
+            const label = text_render.makeTextTexture(self.allocator, renderer, .{ .text = cwd_font, .emoji = fonts.emoji }, title, text_color) catch |err| {
+                log.warn("failed to render tile label: {}", .{err});
+                return;
+            };
+            sc.basename_tex = label.tex;
+            sc.basename_w = label.w;
+            sc.basename_h = label.h;
         }
 
         const basename_texture = sc.basename_tex orelse return;
