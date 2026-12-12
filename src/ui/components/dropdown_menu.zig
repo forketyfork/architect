@@ -161,7 +161,7 @@ pub const DropdownMenu = struct {
             self.allocator.free(item_tex);
         }
         for (items, 0..) |label, idx| {
-            item_tex[idx] = text_render.makeTextTexture(self.allocator, renderer, .{ .text = fonts.regular }, label, color) catch |err| blk: {
+            item_tex[idx] = text_render.makeTextTexture(self.allocator, renderer, .{ .text = fonts.regular, .emoji = fonts.emoji }, label, color) catch |err| blk: {
                 log.warn("failed to render dropdown label {d}: {}", .{ idx, err });
                 break :blk null;
             };

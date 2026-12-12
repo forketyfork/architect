@@ -25,7 +25,6 @@ pub const Picker = struct {
     frame: FirstFrameGuard = .{},
     submitted: bool = false,
     escape_pressed: bool = false,
-    drawn_caret_visible: bool = false,
     const max_rows = 8;
 
     pub fn init(allocator: std.mem.Allocator) Picker {
@@ -160,14 +159,13 @@ pub const Picker = struct {
 
     fn wantsFrame(ptr: *anyopaque, host: *const types.UiHost) bool {
         const self: *Picker = @ptrCast(@alignCast(ptr));
-        return self.frame.wantsFrame() or (self.labels.len != 0 and host.window_focused and self.drawn_caret_visible != self.search.caretVisible(host.now_ms));
+        return self.frame.wantsFrame() or (self.labels.len != 0 and host.window_focused);
     }
 
     fn render(ptr: *anyopaque, host: *const types.UiHost, renderer: *c.SDL_Renderer, assets: *types.UiAssets) void {
         const self: *Picker = @ptrCast(@alignCast(ptr));
         self.frame.markDrawn();
         if (self.labels.len == 0) return;
-        self.drawn_caret_visible = self.search.caretVisible(host.now_ms);
         const cache = assets.font_cache orelse return;
         const l = self.layout(host);
         modal_frame.renderScrimAndPanel(renderer, host, l.panel, dpi.scale(8, host.ui_scale));
@@ -238,6 +236,11 @@ test "Return selects the original row and Escape cancels an empty search" {
     key.type = c.SDL_EVENT_KEY_DOWN;
     key.key.key = c.SDLK_RETURN;
     try picker.show("Pick", &.{ "First", "Second" }, host.now_ms);
+    picker.frame.markDrawn();
+    try std.testing.expect(Picker.wantsFrame(&picker, &host));
+    var unfocused = host;
+    unfocused.window_focused = false;
+    try std.testing.expect(!Picker.wantsFrame(&picker, &unfocused));
     const input_text: [:0]const u8 = "Second";
     var input = std.mem.zeroes(c.SDL_Event);
     input.type = c.SDL_EVENT_TEXT_INPUT;
