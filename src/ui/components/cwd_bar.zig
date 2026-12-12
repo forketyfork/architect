@@ -4,6 +4,7 @@ const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
+const text_render = @import("../text_render.zig");
 const font_cache = @import("../../font_cache.zig");
 const renderer_mod = @import("../../render/renderer.zig");
 const dpi = @import("../../dpi.zig");
@@ -68,7 +69,8 @@ pub const CwdBarComponent = struct {
         basename_h: c_int = 0,
         parent_w: c_int = 0,
         parent_h: c_int = 0,
-        cached_path: ?[]const u8 = null,
+        cached_key: ?[]const u8 = null,
+        named: bool = false,
         font_size: c_int = 0,
         // Hotkey label texture is cached separately: recreating it per frame
         // forces SDL's Metal backend to flush the command queue on every
@@ -93,9 +95,9 @@ pub const CwdBarComponent = struct {
                 c.SDL_DestroyTexture(tex);
                 self.parent_tex = null;
             }
-            if (self.cached_path) |path| {
+            if (self.cached_key) |path| {
                 allocator.free(path);
-                self.cached_path = null;
+                self.cached_key = null;
             }
             self.basename_w = 0;
             self.basename_h = 0;
@@ -249,8 +251,9 @@ pub const CwdBarComponent = struct {
         cache: *font_cache.FontCache,
         grid_index: ?usize,
     ) void {
-        const cwd_path = info.cwd_path orelse return;
-        const cwd_basename = info.cwd_basename orelse return;
+        const named = info.display_name != null;
+        const key = info.display_name orelse info.cwd_path orelse return;
+        const basename = info.display_name orelse info.cwd_basename orelse return;
 
         const bar_height = dpi.scale(cwd_bar_height, host.ui_scale);
         const border_thickness = dpi.scale(renderer_mod.grid_border_thickness, host.ui_scale);
@@ -326,60 +329,58 @@ pub const CwdBarComponent = struct {
         const hotkey_extra_padding: c_int = if (hotkey_width > 0) padding else 0;
         const content_right_edge = bar_rect.x + bar_rect.w - hotkey_width - padding - hotkey_extra_padding;
 
-        var basename_with_slash_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const basename_with_slash = blk: {
-            if (std.mem.eql(u8, cwd_basename, "/")) {
-                break :blk cwd_basename;
-            }
-            if (cwd_basename.len + 1 > basename_with_slash_buf.len) {
-                return;
-            }
-            @memcpy(basename_with_slash_buf[0..cwd_basename.len], cwd_basename);
-            basename_with_slash_buf[cwd_basename.len] = '/';
-            break :blk basename_with_slash_buf[0 .. cwd_basename.len + 1];
-        };
+        var basename_buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+        const title = if (named or std.mem.eql(u8, basename, "/"))
+            basename
+        else
+            std.fmt.bufPrint(&basename_buf, "{s}/", .{basename}) catch return;
 
-        const path_changed = if (sc.cached_path) |cp| !std.mem.eql(u8, cp, cwd_path) else true;
+        const key_changed = sc.named != named or sc.cached_key == null or !std.mem.eql(u8, sc.cached_key.?, key);
         const font_changed = sc.font_size != font_px;
 
-        if (path_changed or font_changed or sc.basename_tex == null) {
+        if (key_changed or font_changed or sc.basename_tex == null) {
             sc.invalidate(self.allocator);
             sc.font_size = font_px;
-            sc.cached_path = self.allocator.dupe(u8, cwd_path) catch |err| blk: {
-                log.warn("failed to allocate cached path: {}", .{err});
+            sc.named = named;
+            sc.cached_key = self.allocator.dupe(u8, key) catch |err| blk: {
+                log.warn("failed to cache tile label: {}", .{err});
                 break :blk null;
             };
 
-            const basename_surface = c.TTF_RenderText_Blended(cwd_font, basename_with_slash.ptr, basename_with_slash.len, text_color) orelse return;
-            defer c.SDL_DestroySurface(basename_surface);
-
-            const basename_texture = c.SDL_CreateTextureFromSurface(renderer, basename_surface) orelse return;
-
-            var basename_width_f: f32 = 0;
-            var basename_height_f: f32 = 0;
-            _ = c.SDL_GetTextureSize(basename_texture, &basename_width_f, &basename_height_f);
-
-            sc.basename_tex = basename_texture;
-            sc.basename_w = @intFromFloat(basename_width_f);
-            sc.basename_h = @intFromFloat(basename_height_f);
+            const label = text_render.makeTextTexture(self.allocator, renderer, .{ .text = cwd_font, .emoji = fonts.emoji }, title, text_color) catch |err| {
+                log.warn("failed to render tile label: {}", .{err});
+                return;
+            };
+            sc.basename_tex = label.tex;
+            sc.basename_w = label.w;
+            sc.basename_h = label.h;
         }
 
         const basename_texture = sc.basename_tex orelse return;
         const basename_width: c_int = sc.basename_w;
         const text_height: c_int = sc.basename_h;
-        const basename_width_f: f32 = @floatFromInt(basename_width);
-        const basename_height_f: f32 = @floatFromInt(text_height);
-
-        const basename_x = content_right_edge - basename_width;
         const text_y = bar_rect.y + @divFloor(bar_rect.h - text_height, 2);
-
-        _ = c.SDL_RenderTexture(renderer, basename_texture, null, &c.SDL_FRect{
+        // Keep a long label inside its tile and clear of the shortcut.
+        const left_edge = bar_rect.x + padding;
+        const visible_width = @min(basename_width, content_right_edge - left_edge);
+        if (visible_width <= 0) return;
+        const basename_x = if (named) left_edge else content_right_edge - visible_width;
+        const source = c.SDL_FRect{
+            .x = 0,
+            .y = 0,
+            .w = @floatFromInt(visible_width),
+            .h = @floatFromInt(text_height),
+        };
+        _ = c.SDL_RenderTexture(renderer, basename_texture, &source, &c.SDL_FRect{
             .x = @floatFromInt(basename_x),
             .y = @floatFromInt(text_y),
-            .w = basename_width_f,
-            .h = basename_height_f,
+            .w = source.w,
+            .h = source.h,
         });
+        if (named) return;
 
+        const cwd_path = key;
+        const cwd_basename = basename;
         var parent_path_buf: [std.fs.max_path_bytes + 1]u8 = undefined;
         const parent_path = blk: {
             if (cwd_path.len <= cwd_basename.len) return;
@@ -399,7 +400,7 @@ pub const CwdBarComponent = struct {
             }
         };
 
-        if (path_changed or font_changed or sc.parent_tex == null) {
+        if (key_changed or font_changed or sc.parent_tex == null) {
             if (sc.parent_tex) |tex| {
                 c.SDL_DestroyTexture(tex);
                 sc.parent_tex = null;

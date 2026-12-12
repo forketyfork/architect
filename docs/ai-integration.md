@@ -83,15 +83,16 @@ A submitted `send_input` itself moves the state to `working` for every agent (an
 | --- | --- | --- |
 | `cwd` | string, required | Absolute existing directory |
 | `command` | string, at most 1023 bytes | Typed into the new shell; Architect appends a newline when needed. The shell may still be in canonical mode when the text arrives, and macOS keeps only 1024 bytes per line there, so longer commands are rejected: put them in a script and spawn `exec /path/to/script` |
-| `display_name` | string | Reserved for clients and future Architect UI |
+| `focus` | boolean, default `true` | Set to `false` to run the new session in the background while keeping the current keyboard focus and view |
+| `display_name` | string | Optional single-line label (up to 512 bytes) shown in the grid tile in place of its working directory |
 
-Result: `status: "spawned"`, `instance_id`, `session_id`, `slot_index`. Store `instance_id` with the `session_id`; both are needed for every later call. `session_id` is also exported to the shell as `ARCHITECT_SESSION_ID`, and ids are never reused while the app runs. The new session takes the keyboard focus.
+Result: `status: "spawned"`, `instance_id`, `session_id`, `slot_index`. Store `instance_id` with the `session_id`; both are needed for every later call. `session_id` is also exported to the shell as `ARCHITECT_SESSION_ID`, and ids are never reused while the app runs. For example, `{"cwd":"/path/to/repo","command":"git status","display_name":"Review auth changes","focus":false}` runs the command in a labeled tile while you keep typing in the current terminal.
 
 To drive an agent, start it with `exec` (for example `exec claude --session-id <uuid>`): the agent then replaces the shell, so when it exits the session exits too and waiters see `exited`. `list_sessions` and `read_session` report such a session as having a foreground process, and `list_sessions` names the agent in `foreground_agent` the same way as for an agent started as a job of the shell.
 
 ### `list_sessions`
 
-Optional `instance_id`. Result: `status: "ok"`, `instance_id`, and `sessions`, each with `session_id`, `slot_index`, `cwd`, `foreground_agent` (`claude`, `codex`, `gemini`, or `null`), `agent_state`, `state_seq`, `focused` (the session the keyboard goes to), `has_foreground_process` (a program other than the shell owns the terminal), and the terminal size in cells as `cols` and `rows`.
+Optional `instance_id`. Result: `status: "ok"`, `instance_id`, and `sessions`, each with `session_id`, `slot_index`, `cwd`, `display_name` (or `null`), `foreground_agent` (`claude`, `codex`, `gemini`, or `null`), `agent_state`, `state_seq`, `focused` (the session the keyboard goes to), `has_foreground_process` (a program other than the shell owns the terminal), and the terminal size in cells as `cols` and `rows`.
 
 ### `send_input`
 

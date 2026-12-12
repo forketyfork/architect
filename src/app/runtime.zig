@@ -732,13 +732,16 @@ fn planExternalSpawnSlot(
     grid_cols: usize,
     grid_rows: usize,
     focused_session: usize,
+    focus: bool,
 ) ?ExternalSpawnPlan {
-    const spawned_count = countSpawnedSessions(sessions);
-    if (spawned_count >= grid_layout.max_terminals) return null;
+    const focused_empty = focused_session < sessions.len and !sessions[focused_session].spawned;
+    // A background job must leave even a selected empty tile available for typing.
+    const occupied = countSpawnedSessions(sessions) + @intFromBool(!focus and focused_empty);
+    if (occupied >= grid_layout.max_terminals) return null;
 
     const capacity = grid_cols * grid_rows;
-    if (spawned_count >= capacity) {
-        const new_dims = GridLayout.calculateDimensions(spawned_count + 1);
+    if (occupied >= capacity) {
+        const new_dims = GridLayout.calculateDimensions(occupied + 1);
         const new_capacity = new_dims.cols * new_dims.rows;
         if (new_capacity > grid_layout.max_terminals) return null;
         const slot_index = findNextFreeSlotAfter(sessions, new_capacity, focused_session) orelse return null;
@@ -750,7 +753,7 @@ fn planExternalSpawnSlot(
         };
     }
 
-    const slot_index = if (focused_session < sessions.len and !sessions[focused_session].spawned)
+    const slot_index = if (focus and focused_empty)
         focused_session
     else
         findNextFreeSlotAfter(sessions, capacity, focused_session) orelse return null;
@@ -799,19 +802,34 @@ fn spawnSessionIntoGrid(
     preferred_session: usize,
     cwd_z: [:0]const u8,
     command_input: ?[]const u8,
+    focus: bool,
 ) !*SessionState {
     const plan = planExternalSpawnSlot(
         context.sessions,
         context.grid.cols,
         context.grid.rows,
         preferred_session,
+        focus,
     ) orelse return error.NoFreeSession;
 
-    if (plan.expands_grid) {
-        var moves = try collectSessionMovesCurrent(context.sessions, context.allocator);
-        defer moves.deinit(context.allocator);
+    // A background spawn resizes the grid in place. Entering GridResizing
+    // would pull the user out of full view and interrupt grid input.
+    const animate_resize = plan.expands_grid and focus and context.animations_enabled;
+    var moves = if (animate_resize)
+        try collectSessionMovesCurrent(context.sessions, context.allocator)
+    else
+        std.ArrayList(SessionMove).empty;
+    defer moves.deinit(context.allocator);
 
-        if (context.animations_enabled) {
+    const session = context.sessions[plan.slot_index];
+    try session.ensureSpawnedWithDir(cwd_z, context.loop);
+    errdefer session.despawn(context.allocator);
+    if (command_input) |input_bytes| {
+        try session.pending_write.appendSlice(context.allocator, input_bytes);
+    }
+
+    if (plan.expands_grid) {
+        if (animate_resize) {
             context.grid.startResize(
                 plan.cols,
                 plan.rows,
@@ -826,29 +844,20 @@ fn spawnSessionIntoGrid(
             };
             if (context.grid.is_resizing) context.anim_state.mode = .GridResizing;
         } else {
+            if (!focus) settleViewTransition(context);
             context.grid.cols = plan.cols;
             context.grid.rows = plan.rows;
         }
     }
 
-    const session = context.sessions[plan.slot_index];
-    session.ensureSpawnedWithDir(cwd_z, context.loop) catch |err| {
-        log.warn("failed to spawn session in requested cwd: {}", .{err});
-        return err;
-    };
-    errdefer if (command_input != null and session.spawned) session.despawn(context.allocator);
-
-    if (command_input) |input_bytes| {
-        try session.pending_write.appendSlice(context.allocator, input_bytes);
-    }
-
     context.session_interaction_component.setStatus(plan.slot_index, .running);
     context.session_interaction_component.setAttention(plan.slot_index, false, context.now);
-    context.session_interaction_component.clearSelection(context.anim_state.focused_session);
     context.session_interaction_component.clearSelection(plan.slot_index);
-
-    context.anim_state.previous_session = context.anim_state.focused_session;
-    context.anim_state.focused_session = plan.slot_index;
+    if (focus) {
+        context.session_interaction_component.clearSelection(context.anim_state.focused_session);
+        context.anim_state.previous_session = context.anim_state.focused_session;
+        context.anim_state.focused_session = plan.slot_index;
+    }
 
     context.cell_width_pixels.* = @divFloor(
         context.render_width,
@@ -920,7 +929,7 @@ fn signalWakePipe(context: ?*anyopaque) void {
 
 fn handleExternalSpawnRequest(
     context: *const SpawnSessionContext,
-    request: control.SpawnRequest,
+    request: *control.SpawnRequest,
     completion: *control.Completion,
 ) void {
     const allocator = context.allocator;
@@ -947,7 +956,7 @@ fn handleExternalSpawnRequest(
     defer allocator.free(cwd_buf);
     const cwd_z: [:0]const u8 = cwd_buf[0..request.cwd.len :0];
 
-    const session = spawnSessionIntoGrid(context, context.anim_state.focused_session, cwd_z, command_input) catch |err| {
+    const session = spawnSessionIntoGrid(context, context.anim_state.focused_session, cwd_z, command_input, request.focus) catch |err| {
         log.warn("external spawn failed for cwd {s}: {}", .{ request.cwd, err });
         const message = if (err == error.NoFreeSession)
             "all Architect terminal slots are in use"
@@ -957,6 +966,9 @@ fn handleExternalSpawnRequest(
         completion.fail(io, code, message);
         return;
     };
+
+    session.display_name = request.display_name;
+    request.display_name = null; // Ownership moves from the queued request to the session.
 
     // Track before replying so a wait issued right after the spawn finds the session.
     context.agent_board.track(allocator, io, session.id) catch |err| {
@@ -1544,7 +1556,7 @@ fn handleControlRequest(
     const interaction = context.session_interaction_component;
     const completion = pending.completion;
     switch (pending.request) {
-        .spawn_session => |spawn| handleExternalSpawnRequest(context, spawn, completion),
+        .spawn_session => |*spawn| handleExternalSpawnRequest(context, spawn, completion),
         .list_sessions => agent_control.listSessions(
             allocator,
             io,
@@ -1863,7 +1875,7 @@ fn handleLaunchAgentWithContext(
     };
     defer allocator.free(command_input);
 
-    const session = spawnSessionIntoGrid(context, source_idx, cwd_z, command_input) catch |err| {
+    const session = spawnSessionIntoGrid(context, source_idx, cwd_z, command_input, true) catch |err| {
         allocator.free(action.prompt);
         log.warn("selection agent terminal spawn failed for cwd {s}: {}", .{ cwd, err });
         const message = if (err == error.NoFreeSession)
@@ -4353,7 +4365,7 @@ test "planExternalSpawnSlot expands a full current grid" {
     second.spawned = false;
     var sessions = [_]*SessionState{ &first, &second };
 
-    const plan = planExternalSpawnSlot(&sessions, 1, 1, 0) orelse return error.TestUnexpectedResult;
+    const plan = planExternalSpawnSlot(&sessions, 1, 1, 0, true) orelse return error.TestUnexpectedResult;
     try std.testing.expect(plan.expands_grid);
     try std.testing.expectEqual(@as(usize, 2), plan.cols);
     try std.testing.expectEqual(@as(usize, 1), plan.rows);
@@ -4367,11 +4379,28 @@ test "planExternalSpawnSlot reuses free capacity" {
     second.spawned = false;
     var sessions = [_]*SessionState{ &first, &second };
 
-    const plan = planExternalSpawnSlot(&sessions, 2, 1, 0) orelse return error.TestUnexpectedResult;
+    const plan = planExternalSpawnSlot(&sessions, 2, 1, 0, true) orelse return error.TestUnexpectedResult;
     try std.testing.expect(!plan.expands_grid);
     try std.testing.expectEqual(@as(usize, 2), plan.cols);
     try std.testing.expectEqual(@as(usize, 1), plan.rows);
     try std.testing.expectEqual(@as(usize, 1), plan.slot_index);
+}
+
+test "background spawns reserve a selected empty tile even when the grid must grow" {
+    var running: SessionState = undefined;
+    running.spawned = true;
+    var selected: SessionState = undefined;
+    selected.spawned = false;
+    var free: SessionState = undefined;
+    free.spawned = false;
+    var sessions = [_]*SessionState{ &running, &selected, &free };
+
+    const background = planExternalSpawnSlot(&sessions, 2, 1, 1, false) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(background.expands_grid);
+    try std.testing.expectEqual(@as(usize, 2), background.slot_index);
+    const foreground = planExternalSpawnSlot(&sessions, 2, 1, 1, true) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(!foreground.expands_grid);
+    try std.testing.expectEqual(@as(usize, 1), foreground.slot_index);
 }
 
 test "planExternalSpawnSlot reports full grid" {
@@ -4383,7 +4412,7 @@ test "planExternalSpawnSlot reports full grid" {
         sessions[idx] = session;
     }
 
-    try std.testing.expect(planExternalSpawnSlot(&sessions, grid_layout.max_grid_size, grid_layout.max_grid_size, 0) == null);
+    try std.testing.expect(planExternalSpawnSlot(&sessions, grid_layout.max_grid_size, grid_layout.max_grid_size, 0, true) == null);
 }
 
 test "pending session targets resolve by stable id after slot movement" {

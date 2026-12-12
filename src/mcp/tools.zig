@@ -110,7 +110,8 @@ pub const all = [_]Tool{
             \\{"type":"object","additionalProperties":false,"required":["cwd"],"properties":{
             \\"cwd":{"type":"string","description":"Absolute working directory for the new Architect terminal session."},
             \\"command":{"type":"string","maxLength":1023,"description":"Optional command text typed into the new shell; Architect appends a newline. At most 1023 bytes, the terminal line limit; put longer commands in a script."},
-            \\"display_name":{"type":"string","description":"Optional display label reserved for clients and future Architect UI."},
+            \\"display_name":{"type":"string","description":"Optional single-line grid tile label (up to 512 bytes)."},
+            \\"focus":{"type":"boolean","default":true,"description":"Give the new session keyboard focus. Set false to keep typing in the current view."},
             \\"instance_id":{"type":"string","description":"Optional Architect instance to spawn in; defaults to the newest running instance."}}}
         ),
         .output_schema = output(
@@ -131,7 +132,7 @@ pub const all = [_]Tool{
         .output_schema = output(
             \\"sessions":{"type":"array","items":{"type":"object","properties":{
             \\"session_id":{"type":"integer"},"slot_index":{"type":"integer"},
-            \\"cwd":{"type":["string","null"]},"foreground_agent":{"type":["string","null"]},
+            \\"cwd":{"type":["string","null"]},"display_name":{"type":["string","null"]},"foreground_agent":{"type":["string","null"]},
             \\"agent_state":
         ++ agent_state_schema ++
             \\,"state_seq":{"type":"integer"},"focused":{"type":"boolean"},

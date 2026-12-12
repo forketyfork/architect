@@ -72,6 +72,7 @@ pub fn makeUiHost(
             .dead = session.dead,
             .spawned = session.spawned,
             .attention = if (i < views.len) views[i].attention else false,
+            .display_name = session.display_name,
             .cwd_path = session.cwd_path,
             .cwd_basename = session.cwd_basename,
             .session_status = if (i < views.len) views[i].status else .idle,

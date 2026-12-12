@@ -146,6 +146,7 @@ pub const SpawnRequest = struct {
     cwd: []const u8,
     command: ?[]const u8 = null,
     display_name: ?[]const u8 = null,
+    focus: bool = true,
     instance_id: ?InstanceId = null,
 
     pub fn deinit(self: *SpawnRequest, allocator: std.mem.Allocator) void {
@@ -370,6 +371,7 @@ pub const SessionInfo = struct {
     session_id: usize,
     slot_index: usize,
     cwd: ?[]const u8,
+    display_name: ?[]const u8 = null,
     foreground_agent: ?[]const u8,
     agent_state: agent_state.AgentState,
     state_seq: u64,
@@ -674,6 +676,7 @@ pub const ParseError = error{
     InvalidCwd,
     InvalidCommand,
     InvalidDisplayName,
+    InvalidFocus,
     MissingInstanceId,
     InvalidInstanceId,
     MissingSessionId,
@@ -719,7 +722,8 @@ pub fn parseErrorMessage(err: ParseError) []const u8 {
         error.MissingCwd => "cwd is required",
         error.InvalidCwd => "cwd must be a non-empty string",
         error.InvalidCommand => "command must be a non-empty string of at most 1023 bytes when provided; put longer commands in a script",
-        error.InvalidDisplayName => "display_name must be a non-empty string when provided",
+        error.InvalidDisplayName => "display_name must be a non-empty single-line label of at most 512 bytes",
+        error.InvalidFocus => "focus must be a boolean",
         error.MissingInstanceId => "instance_id is required; use the instance_id returned by spawn_session or list_sessions",
         error.InvalidInstanceId => "instance_id must be an instance id returned by Architect",
         error.MissingSessionId => "session_id is required",
@@ -1005,6 +1009,7 @@ fn parseSpawnArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap
     var cwd: ?[]const u8 = null;
     var command: ?[]const u8 = null;
     var display_name: ?[]const u8 = null;
+    var focus = true;
     var instance_id: ?InstanceId = null;
     errdefer {
         if (cwd) |value| allocator.free(value);
@@ -1025,6 +1030,12 @@ fn parseSpawnArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap
         } else if (std.mem.eql(u8, key, "display_name")) {
             if (field_value == .null) continue;
             display_name = try duplicateStringField(allocator, field_value, max_display_name_bytes, error.InvalidDisplayName);
+            for (display_name.?) |byte| {
+                if (std.ascii.isControl(byte)) return error.InvalidDisplayName;
+            }
+        } else if (std.mem.eql(u8, key, "focus")) {
+            if (field_value != .bool) return error.InvalidFocus;
+            focus = field_value.bool;
         } else if (std.mem.eql(u8, key, "instance_id")) {
             instance_id = try parseInstanceId(field_value);
         } else {
@@ -1036,6 +1047,7 @@ fn parseSpawnArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap
         .cwd = cwd orelse return error.MissingCwd,
         .command = command,
         .display_name = display_name,
+        .focus = focus,
         .instance_id = instance_id,
     };
 }
@@ -2113,6 +2125,11 @@ test "parseRequest accepts every operation and applies defaults" {
     try std.testing.expectEqualStrings("/tmp", spawn.spawn_session.cwd);
     try std.testing.expectEqualStrings("pwd", spawn.spawn_session.command.?);
     try std.testing.expectEqualStrings("Task", spawn.spawn_session.display_name.?);
+    try std.testing.expect(spawn.spawn_session.focus);
+
+    var background = try parseRequestText(allocator, "{\"op\":\"spawn_session\",\"arguments\":{\"cwd\":\"/tmp\",\"focus\":false}}");
+    defer background.deinit(allocator);
+    try std.testing.expect(!background.spawn_session.focus);
 
     var list = try parseRequestText(allocator, "{\"op\":\"list_sessions\"}");
     defer list.deinit(allocator);
@@ -2165,6 +2182,8 @@ test "parseRequest rejects invalid shapes with specific errors" {
         .{ .text = "{\"op\":\"spawn_session\",\"arguments\":{\"cwd\":\"\"}}", .err = error.InvalidCwd },
         .{ .text = "{\"op\":\"spawn_session\",\"arguments\":{\"cwd\":7}}", .err = error.InvalidCwd },
         .{ .text = "{\"op\":\"spawn_session\",\"arguments\":{\"cwd\":\"/tmp\",\"command\":\"\"}}", .err = error.InvalidCommand },
+        .{ .text = "{\"op\":\"spawn_session\",\"arguments\":{\"cwd\":\"/tmp\",\"focus\":0}}", .err = error.InvalidFocus },
+        .{ .text = "{\"op\":\"spawn_session\",\"arguments\":{\"cwd\":\"/tmp\",\"display_name\":\"two\\nlines\"}}", .err = error.InvalidDisplayName },
         .{ .text = "{\"op\":\"spawn_session\",\"arguments\":{\"cwd\":\"/tmp\",\"extra\":true}}", .err = error.UnknownField },
         .{ .text = "{\"op\":\"send_input\",\"arguments\":{\"instance_id\":\"1-ab\",\"text\":\"hi\"}}", .err = error.MissingSessionId },
         .{ .text = "{\"op\":\"send_input\",\"arguments\":{\"instance_id\":\"1-ab\",\"session_id\":-1,\"text\":\"hi\"}}", .err = error.InvalidSessionId },

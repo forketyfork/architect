@@ -9,6 +9,7 @@ pub const SessionUiInfo = struct {
     dead: bool,
     spawned: bool,
     attention: bool = false,
+    display_name: ?[]const u8 = null,
     cwd_path: ?[]const u8 = null,
     cwd_basename: ?[]const u8 = null,
     session_status: app_state.SessionStatus = .idle,

@@ -448,6 +448,8 @@ Control socket listener thread in the running app
     v
 app/runtime.zig main loop: handleControlRequest
     | sessions   spawn_session: validates cwd, chooses or expands a grid slot, ensureSpawnedWithDir()
+    |            spawn_session transfers its optional display_name to SessionState; focus=false
+    |            grows the grid in place, keeping the selected terminal and view
     |            restart_session / change_directory / notify_session: the paths the restart
     |            button, the recent-folder picker, and the notification socket take
     |            terminate_session: deferred until after the frame's UI actions, then the same
