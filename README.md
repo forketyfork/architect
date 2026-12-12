@@ -138,8 +138,8 @@ On first launch, Architect shows a faint in-terminal hint with the core shortcut
 
 | Tool | What it does |
 | --- | --- |
-| `spawn_session` | Create a terminal session in `cwd`, optionally typing a `command` into its shell |
-| `list_sessions` | List sessions with `cwd`, terminal size, focus, foreground agent, `agent_state`, and `state_seq` |
+| `spawn_session` | Create a terminal in `cwd`, optionally running a `command`. Set `focus: false` to keep typing in the current terminal and `display_name` to label the new grid tile |
+| `list_sessions` | List sessions with `cwd`, `display_name`, terminal size, focus, foreground agent, `agent_state`, and `state_seq` |
 | `send_input` | Paste `text` into a session and press Enter; `require_idle` delivers only when the agent finished its turn |
 | `send_keys` | Press keys such as `enter`, `escape`, `down`, `shift+tab`, or `ctrl+c`, encoded for the terminal's keyboard mode |
 | `read_session` | Read the terminal's screen, or its scrollback history, as plain text |

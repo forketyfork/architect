@@ -70,6 +70,7 @@ pub fn listSessions(
             .session_id = session.id,
             .slot_index = session.slot_index,
             .cwd = session.cwd_path,
+            .display_name = session.display_name,
             .foreground_agent = if (agent) |kind| kind.name() else null,
             .agent_state = record.state,
             .state_seq = record.seq,
@@ -438,6 +439,7 @@ const TestSession = struct {
         self.session.spawned = true;
         self.session.dead = false;
         self.session.cwd_path = null;
+        self.session.display_name = null;
         self.session.shell = shell_mod.Shell{
             .io = std.testing.io,
             .pty = .{ .master = self.pipe_fds[1], .slave = self.pipe_fds[0] },
@@ -959,6 +961,7 @@ test "listSessions reports the focused session and terminal size" {
     var second: TestSession = undefined;
     try second.init(21, true);
     defer second.deinit();
+    second.session.display_name = "Reviewer";
     second.session.slot_index = 1;
     const sessions = [_]*SessionState{ &first.session, &second.session };
 
@@ -971,6 +974,8 @@ test "listSessions reports the focused session and terminal size" {
     defer parsed.deinit();
     const listed = (try resultField(parsed, "sessions")).array.items;
     try std.testing.expectEqual(@as(usize, 2), listed.len);
+    try std.testing.expect(listed[0].object.get("display_name").? == .null);
+    try std.testing.expectEqualStrings("Reviewer", listed[1].object.get("display_name").?.string);
     try std.testing.expect(!listed[0].object.get("focused").?.bool);
     try std.testing.expect(listed[1].object.get("focused").?.bool);
     try std.testing.expectEqual(@as(i64, 20), listed[1].object.get("cols").?.integer);

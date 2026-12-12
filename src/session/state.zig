@@ -202,6 +202,7 @@ pub const SessionState = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     theme: colors_mod.Theme,
+    display_name: ?[]const u8 = null,
     cwd_path: ?[]const u8 = null,
     /// Subslice of cwd_path pointing to the basename. Always points within cwd_path's memory.
     /// When cwd_path is freed, this becomes invalid and must not be used.
@@ -445,6 +446,8 @@ pub const SessionState = struct {
         self.agent_kind = null;
         self.agent_metadata_captured = false;
 
+        if (self.display_name) |name| allocator.free(name);
+        self.display_name = null;
         if (self.cwd_path) |path| {
             allocator.free(path);
             self.cwd_path = null;
@@ -627,6 +630,8 @@ pub const SessionState = struct {
             self.shell = null;
         }
 
+        if (self.display_name) |name| self.allocator.free(name);
+        self.display_name = null;
         if (self.agent_session_id) |sid| {
             self.allocator.free(sid);
             self.agent_session_id = null;
@@ -1508,7 +1513,7 @@ test "despawn keeps active wait context alive until callback reclaims it" {
     try std.testing.expectEqual(xev.CallbackAction.disarm, action);
 }
 
-test "resetForRespawn clears agent metadata" {
+test "resetForRespawn clears the display name and agent metadata" {
     const allocator = std.testing.allocator;
     const theme = colors_mod.Theme.default();
     const size = pty_mod.Winsize{
@@ -1522,12 +1527,14 @@ test "resetForRespawn clears agent metadata" {
     var session = try SessionState.init(allocator, std.testing.io, 0, "/bin/zsh", size, notify_sock, theme, null);
     defer session.deinit(allocator);
 
+    session.display_name = try allocator.dupe(u8, "Reviewer");
     session.agent_kind = .codex;
     session.agent_session_id = try allocator.dupe(u8, "sid-42");
     session.agent_metadata_captured = true;
 
     session.resetForRespawn();
 
+    try std.testing.expect(session.display_name == null);
     try std.testing.expect(session.agent_kind == null);
     try std.testing.expect(session.agent_session_id == null);
     try std.testing.expect(!session.agent_metadata_captured);

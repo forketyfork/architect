@@ -216,6 +216,7 @@ def run_checks(client, args, workdir, cleanup):
     first = cleanup.track(client.call("spawn_session", cwd=workdir, instance_id=instance)["session_id"])
     info = session_info(first)
     check(info is not None and info["focused"], "the spawned session is listed and focused")
+    check(info["display_name"] is None, "unnamed sessions use the directory label")
     check(info["cols"] > 0 and info["rows"] > 0, f"terminal is {info['cols']}x{info['rows']}")
     poll("the shell prints a prompt", lambda: screen(first)["text"].strip())
 
@@ -271,14 +272,20 @@ def run_checks(client, args, workdir, cleanup):
     client.call("notify_session", instance_id=instance, session_id=first, signal="done")
 
     print("layout")
-    second = cleanup.track(client.call("spawn_session", cwd=workdir, instance_id=instance)["session_id"])
+    focused = client.call("focus_session", instance_id=instance, session_id=first, view="full")
+    check(focused["view_mode"] == "full", "focus_session with view=full expands the session")
+    second = cleanup.track(client.call(
+        "spawn_session", cwd=workdir, instance_id=instance, focus=False,
+        display_name="Review auth changes", command="echo background-$((40+2))",
+    )["session_id"])
+    info = session_info(second)
+    check(not info["focused"] and info["display_name"] == "Review auth changes", "the background tile has its label")
+    state = client.call("get_state", instance_id=instance)
+    check(state["view_mode"] == "full" and state["focused_session_id"] == first, "background spawn preserves full view and focus")
+    poll("the background command runs", lambda: "background-42" in screen(second)["text"])
     ready = client.call("notify_session", instance_id=instance, session_id=second, signal="ready")
     check(ready["applied"] and ready["agent_state"] == "idle", "ready makes a fresh agent idle")
     poll("the second shell prints a prompt", lambda: screen(second)["text"].strip())
-    focused = client.call("focus_session", instance_id=instance, session_id=first, view="full")
-    check(focused["view_mode"] == "full", "focus_session with view=full expands the session")
-    state = client.call("get_state", instance_id=instance)
-    check(state["focused_session_id"] == first, "get_state reports the focused session")
     grid = client.call("set_view_mode", instance_id=instance, mode="grid")
     check(grid["view_mode"] == "grid", "set_view_mode switches to grid")
     poll(
