@@ -196,6 +196,10 @@ def run_checks(client, args, workdir, cleanup):
             ) from err
         raise
     instance = state["instance_id"]
+    expect_error(
+        "invalid_request", "empty picker choices",
+        lambda: client.call("pick", instance_id=instance, prompt="Review a PR", choices=[]),
+    )
     cleanup.instance = instance
     original_font_size = state["font_size"]
     check(state["status"] == "ok" and state["session_count"] >= 1, "get_state reports the app")

@@ -29,7 +29,53 @@ const JsonRpcErrorCode = enum(i32) {
 
 pub fn main(init: std.process.Init) !void {
     env.init(init.minimal.environ);
+    var args = std.process.Args.Iterator.init(init.minimal.args);
+    defer args.deinit();
+    _ = args.next();
+    if (args.next()) |command| {
+        if (!std.mem.eql(u8, command, "pick") or args.next() != null) {
+            std.debug.print("usage: architect-mcp [pick]\n", .{});
+            return std.process.exit(2);
+        }
+        const code = pickFromStdin(init.gpa, init.io) catch |err| {
+            std.debug.print("architect-mcp pick: {}\n", .{err});
+            return std.process.exit(2);
+        };
+        return std.process.exit(code);
+    }
     try run(init.gpa, init.io, std.Io.File.stdin(), std.Io.File.stdout());
+}
+
+/// Shell front end to the same pick tool. Stdout carries only the chosen id.
+fn pickFromStdin(allocator: std.mem.Allocator, io: std.Io) !u8 {
+    var buf: [4096]u8 = undefined;
+    var stdin = std.Io.File.stdin().readerStreaming(io, &buf);
+    const bytes = try stdin.interface.allocRemaining(allocator, .limited(control.max_message_bytes));
+    defer allocator.free(bytes);
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, bytes, .{});
+    defer parsed.deinit();
+    var request = control.parseArguments(allocator, .pick, parsed.value) catch |err| {
+        std.debug.print("architect-mcp pick: {s}\n", .{control.parseErrorMessage(err)});
+        return 2;
+    };
+    const target = request.targetInstance();
+    request.deinit(allocator);
+    var reply = try control.sendRequest(allocator, io, .pick, parsed.value, if (target) |*id| id.slice() else null);
+    defer reply.deinit();
+    switch (reply.outcome) {
+        .failure => |f| {
+            std.debug.print("architect-mcp pick: {s}: {s}\n", .{ f.code.jsonString(), f.message });
+            return 2;
+        },
+        .success => |result| {
+            if (result != .object) return error.InvalidPickerReply;
+            const id = result.object.get("id") orelse return error.InvalidPickerReply;
+            if (id == .null) return 1;
+            if (id != .string) return error.InvalidPickerReply;
+            try writeJsonLine(io, std.Io.File.stdout(), id.string);
+            return 0;
+        },
+    }
 }
 
 pub fn run(allocator: std.mem.Allocator, io: std.Io, stdin_file: std.Io.File, stdout_file: std.Io.File) !void {
@@ -462,6 +508,7 @@ fn requiresInstance(op: control.Op) bool {
         .hide_overlay,
         .quit_app,
         => true,
+        .pick => false,
     };
 }
 

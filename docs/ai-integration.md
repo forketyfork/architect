@@ -22,7 +22,7 @@ Examples:
 
 `architect-mcp` is launched by an MCP client as a stdio server and forwards each tool call to the running Architect app through a local Unix-domain control socket. The helper is not a daemon and does not launch the GUI app if Architect is not already running. It answers one call at a time, so a client that waits on several sessions concurrently runs one helper per waiter.
 
-The running app writes a per-instance discovery file named `architect_control_<uid>_<pid>.json` under `XDG_RUNTIME_DIR` when that is set. Otherwise it uses a stable per-user runtime directory: `~/Library/Caches/Architect/runtime` on macOS, or `~/.cache/architect/runtime` on other platforms. The app logs the full discovery file path together with the socket path. Each running app also has an `instance_id`, published in its discovery file and returned by every tool. Session ids restart at 0 in every app, so a session is identified by the pair (`instance_id`, `session_id`). Every tool that acts on a session or on the window requires `instance_id` and only ever reaches that instance, failing with `instance_not_found` when it is no longer running instead of trying another app. This holds across separate `architect-mcp` processes too. `spawn_session`, `list_sessions`, `get_state`, and `show_toast` accept an optional `instance_id`; without one they go to the newest reachable instance. Call `get_state` or `list_sessions` first to learn the `instance_id`.
+The running app writes a per-instance discovery file named `architect_control_<uid>_<pid>.json` under `XDG_RUNTIME_DIR` when that is set. Otherwise it uses a stable per-user runtime directory: `~/Library/Caches/Architect/runtime` on macOS, or `~/.cache/architect/runtime` on other platforms. The app logs the full discovery file path together with the socket path. Each running app also has an `instance_id`, published in its discovery file and returned by every tool. Session ids restart at 0 in every app, so a session is identified by the pair (`instance_id`, `session_id`). A call that supplies `instance_id` only reaches that instance and fails with `instance_not_found` if it is no longer running. This holds across separate `architect-mcp` processes too. `spawn_session`, `list_sessions`, `get_state`, `show_toast`, and `pick` accept an optional `instance_id` and default to the newest reachable instance. All other tools require it. Call `get_state` or `list_sessions` first to learn the `instance_id`.
 
 Helper paths:
 
@@ -58,6 +58,7 @@ claude mcp add architect -- architect-mcp
 | [`set_font_size`](#set_font_size) | Change the terminal font size |
 | [`show_overlay`](#show_overlay--hide_overlay) / [`hide_overlay`](#show_overlay--hide_overlay) | Open or close the diff, reader, story, and metrics overlays |
 | [`show_toast`](#show_toast) | Show a short message to the user |
+| [`pick`](#pick) | Show a searchable list and return the selected ID |
 | [`quit_app`](#quit_app) | Quit Architect |
 
 What the tools do not cover: the worktree, recent-folder, and pull-request pickers are conveniences for typing shell commands, which a client sends itself with `send_input` (`git worktree add …`, `gh pr checkout …`) or `change_directory`. Interaction inside an open overlay (scrolling, search, diff comments) stays with the user.
@@ -244,6 +245,23 @@ The diff, reader, and story overlays share the window, so showing one closes the
 
 `message` is required: one line of at most 255 bytes without control characters. Optional `instance_id`. Shows the message at the top of the window for about 2.5 seconds; a new toast replaces the one on screen. A message wider than the window wraps onto more lines, and emoji are drawn at the text size. Result: `status: "shown"`, `instance_id`.
 
+### `pick`
+
+Supply a single-line `prompt` and an ordered `choices` array of objects with single-line `id` and `label` strings. IDs must be unique. Pass `instance_id` to target a particular window. Without it, the helper selects the newest reachable instance. Each picker accepts 1–256 choices. The UTF-8 limits are 256 bytes for the prompt, 128 for an ID, and 512 for a label.
+
+Type to filter labels by substring (ASCII case-insensitive), use the arrow keys to navigate, and press Return or click a row to choose. The result contains `status: "selected"`, the original `id`, and `instance_id`. Escape, ⌘W, or clicking outside returns `status: "cancelled"` and `id: null`. A second simultaneous request for the same window returns `picker_busy`. The control listener continues to serve other clients while the user decides. Terminating the helper closes its connection and dismisses its picker. Raw socket clients must keep both sides of the connection open until the reply.
+
+Shell scripts can pipe the same JSON argument object into `architect-mcp pick`. It prints the selected ID on stdout and exits 0. Cancellation exits 1 with empty stdout. Invalid input and connection failures report a diagnostic on stderr and exit 2. This example uses `gh` and `jq` to select one of your open pull requests across repositories and display it.
+
+```bash
+choices=$(gh search prs --author @me --state open --limit 100 --json url,title,repository |
+  jq 'map({id: .url, label: (.repository.nameWithOwner + " — " + .title)})') || exit 2
+if [ "$choices" = '[]' ]; then exit 0; fi
+url=$(jq -nc --argjson choices "$choices" '{prompt:"Review a pull request", choices:$choices}' |
+  architect-mcp pick) || exit $?
+gh pr view "$url"
+```
+
 ### `quit_app`
 
 `instance_id` is required; `force` defaults to `false`. Quits like a confirmed ⌘Q: running agents are asked to exit and their sessions are saved so they resume on the next launch. Without `force` the call fails with `processes_running` while a program is running in any terminal, where ⌘Q would ask for confirmation. Result: `status: "quitting"`, `instance_id`; the app exits shortly after replying.
@@ -291,6 +309,7 @@ read_session(I, N, scope: "history", max_lines: 40)   -> has_foreground_process:
 - `unsupported_key`: a `send_keys` chord has no encoding in the terminal's current keyboard mode; nothing was sent
 - `view_unavailable`: the requested view mode cannot be shown, for example grid view with a single terminal
 - `overlay_unavailable`: the overlay has nothing to show (no repository, clean tree, unreadable story file, metrics disabled)
+- `picker_busy`: another picker is waiting for a decision in this window
 - `processes_running`: `quit_app` without `force` while programs are running
 - `too_many_waiters`: more than 64 `wait_for_session` calls are pending
 - `internal_error`: Architect failed while handling the request
