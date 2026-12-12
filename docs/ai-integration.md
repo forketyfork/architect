@@ -340,7 +340,7 @@ The installer writes timestamped backups before updating configs (for example:
    chmod +x ~/.claude/architect_notify.py
    ```
 
-2. Add hooks to `~/.claude/settings.json`:
+2. For status reporting alone, add these hooks to `~/.claude/settings.json`. To also receive mailbox feedback, run `architect hook claude` as described above.
    ```json
    {
      "hooks": {

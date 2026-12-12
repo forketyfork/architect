@@ -321,7 +321,7 @@ const architect_command_script =
     \\        groups = hooks.setdefault(event, [])
     \\        if not isinstance(groups, list):
     \\            groups = hooks[event] = []
-    \\        command = f"architect mailbox-hook {event}"
+    \\        command = f'if [ -n "$ARCHITECT_CONTROL_SOCK" ]; then architect mailbox-hook {event}; fi'
     \\        if not hooks_have_needles([g for g in groups if is_unfiltered_group(g)], (command,)):
     \\            ensure_unfiltered_group(groups)["hooks"].append({"type": "command", "command": command})
     \\            changed = True
@@ -1298,8 +1298,8 @@ test "architect hook claude installs lifecycle hooks into unfiltered groups, onc
     const expected = [_]struct { event: []const u8, command: []const u8 }{
         .{ .event = "SessionStart", .command = "architect notify ready || true" },
         .{ .event = "UserPromptSubmit", .command = "architect notify start || true" },
-        .{ .event = "UserPromptSubmit", .command = "architect mailbox-hook UserPromptSubmit" },
-        .{ .event = "PostToolUse", .command = "architect mailbox-hook PostToolUse" },
+        .{ .event = "UserPromptSubmit", .command = "if [ -n \"$ARCHITECT_CONTROL_SOCK\" ]; then architect mailbox-hook UserPromptSubmit; fi" },
+        .{ .event = "PostToolUse", .command = "if [ -n \"$ARCHITECT_CONTROL_SOCK\" ]; then architect mailbox-hook PostToolUse; fi" },
         .{ .event = "Stop", .command = "architect notify done || true" },
         .{ .event = "Notification", .command = "architect notify awaiting_approval || true" },
     };
