@@ -8,6 +8,7 @@ const UiComponent = @import("../component.zig").UiComponent;
 const text_render = @import("../text_render.zig");
 const font_cache = @import("../../font_cache.zig");
 const renderer_mod = @import("../../render/renderer.zig");
+const session_interaction = @import("session_interaction.zig");
 const dpi = @import("../../dpi.zig");
 const input = @import("../../input/mapper.zig");
 const colors = @import("../../colors.zig");
@@ -47,6 +48,10 @@ fn marqueePhase(now_ms: i64, scroll_range: c_int) MarqueePhase {
 
 fn marqueeEnabled(view_mode: app_state.ViewMode, window_focused: bool) bool {
     return view_mode == .Grid and window_focused;
+}
+
+fn shouldRenderStaticFocusBorder(is_focused: bool, nav_wave_active: bool) bool {
+    return is_focused and !nav_wave_active;
 }
 
 pub fn reservedHeight(ui_scale: f32) c_int {
@@ -254,7 +259,7 @@ pub const CwdBarComponent = struct {
                 .h = host.cell_h,
             };
             self.renderCwdBar(renderer, i, info, cell_rect, host, cache, i);
-            if (i == host.focused_session) {
+            if (shouldRenderStaticFocusBorder(i == host.focused_session, info.nav_wave_active)) {
                 renderer_mod.renderFocusBorder(renderer, cell_rect, info.attention, host.theme, host.ui_scale);
             }
         }
@@ -578,4 +583,17 @@ test "marqueeEnabled requires focused Grid view" {
     try std.testing.expect(marqueeEnabled(.Grid, true));
     try std.testing.expect(!marqueeEnabled(.Grid, false));
     try std.testing.expect(!marqueeEnabled(.Full, true));
+}
+
+test "static focus border yields to nav wave and returns on the settled frame" {
+    const start_time_ms: i64 = 1000;
+    const mid_wave = session_interaction.navWaveActive(start_time_ms, start_time_ms + 100);
+    const settled = session_interaction.navWaveActive(start_time_ms, start_time_ms + session_interaction.nav_wave_total_ms);
+    const reduced_motion = session_interaction.navWaveActive(0, start_time_ms + 100);
+
+    try std.testing.expect(mid_wave);
+    try std.testing.expect(!shouldRenderStaticFocusBorder(true, mid_wave));
+    try std.testing.expect(shouldRenderStaticFocusBorder(true, settled));
+    try std.testing.expect(shouldRenderStaticFocusBorder(true, reduced_motion));
+    try std.testing.expect(!shouldRenderStaticFocusBorder(false, mid_wave));
 }

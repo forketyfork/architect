@@ -4,6 +4,7 @@ const colors_mod = @import("../colors.zig");
 const session_state = @import("../session/state.zig");
 const ui_mod = @import("../ui/mod.zig");
 const view_state = @import("../ui/session_view_state.zig");
+const session_interaction = @import("../ui/components/session_interaction.zig");
 
 const AnimationState = app_state.AnimationState;
 const Rect = app_state.Rect;
@@ -72,6 +73,7 @@ pub fn makeUiHost(
             .dead = session.dead,
             .spawned = session.spawned,
             .attention = if (i < views.len) views[i].attention else false,
+            .nav_wave_active = if (i < views.len) session_interaction.navWaveActive(views[i].nav_wave_start_time, now) else false,
             .display_name = session.display_name,
             .cwd_path = session.cwd_path,
             .cwd_basename = session.cwd_basename,

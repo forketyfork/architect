@@ -9,6 +9,7 @@ pub const SessionUiInfo = struct {
     dead: bool,
     spawned: bool,
     attention: bool = false,
+    nav_wave_active: bool = false,
     display_name: ?[]const u8 = null,
     cwd_path: ?[]const u8 = null,
     cwd_basename: ?[]const u8 = null,

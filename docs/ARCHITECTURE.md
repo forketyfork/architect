@@ -443,9 +443,10 @@ Status notifications -> SessionStatus updated (idle -> awaiting_approval)
 Story notifications  -> StoryOverlay opens with file content
     |
     v
-Renderer draws terminal content and borders; the cwd-bar UI component reasserts
-the focused border after its label so attention tiles keep the same focus-border
-z-order as ordinary tiles.
+The renderer draws terminal content and borders. The cwd-bar UI component
+reasserts the focused border after its label to preserve z-order, except while
+a navigation wave is active; during that transition, the renderer's animated
+border remains visible without a static copy over it.
 ```
 
 ### External MCP Control Path
