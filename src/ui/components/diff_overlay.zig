@@ -165,6 +165,8 @@ pub const DiffOverlayComponent = struct {
     cache: ?*Cache = null,
     last_repo_root: ?[]u8 = null,
     document: ?Document = null,
+    document_review_id: u64 = 0,
+    document_send_pending: bool = false,
 
     hovered_file: ?usize = null,
 
@@ -294,6 +296,7 @@ pub const DiffOverlayComponent = struct {
         const owned_path = try self.allocator.dupe(u8, path);
         self.saveCommentsOfShownDiff();
         self.clearContent();
+        self.document_review_id += 1;
         self.document = .{ .path = owned_path, .source_session_id = session_id, .blocks = blocks, .lines = lines };
         self.appendDocumentRows(lines.items);
         self.overlay.show(now_ms);
@@ -306,6 +309,16 @@ pub const DiffOverlayComponent = struct {
 
     pub fn reviewInProgress(self: *const DiffOverlayComponent) bool {
         return self.isShown() and (self.hasUnsentComments() or self.editing != null);
+    }
+
+    pub fn canSendReview(self: *const DiffOverlayComponent, review_id: u64) bool {
+        return self.isShown() and self.document != null and self.document_review_id == review_id and !self.document_send_pending;
+    }
+
+    pub fn finishReviewSend(self: *DiffOverlayComponent, review_id: u64, delivered: bool, now: i64) void {
+        if (self.document_review_id != review_id or !self.document_send_pending) return;
+        self.document_send_pending = false;
+        if (delivered and self.isShown()) self.hide(now);
     }
 
     pub fn documentSessionId(self: *const DiffOverlayComponent) ?usize {
@@ -797,6 +810,7 @@ pub const DiffOverlayComponent = struct {
         self.clearDisplayRows();
         if (self.document) |*doc| doc.deinit(self.allocator);
         self.document = null;
+        self.document_send_pending = false;
         for (self.files.items) |*file| {
             for (file.hunks.items) |*hunk| {
                 hunk.lines.deinit(self.allocator);
@@ -1312,7 +1326,7 @@ pub const DiffOverlayComponent = struct {
 
         // During close animation, consume all input events to prevent
         // key repeats (e.g. Escape) from leaking to the terminal.
-        if (self.overlay.animation_state == .closing) {
+        if (self.overlay.animation_state == .closing or self.document_send_pending) {
             return switch (event.type) {
                 c.SDL_EVENT_KEY_DOWN, c.SDL_EVENT_KEY_UP, c.SDL_EVENT_TEXT_INPUT, c.SDL_EVENT_TEXT_EDITING, c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP, c.SDL_EVENT_MOUSE_WHEEL, c.SDL_EVENT_MOUSE_MOTION => true,
                 else => false,
@@ -4024,6 +4038,19 @@ test "document review edits and batches source ranges in the originating session
     defer actions.deinit();
     try std.testing.expect(DiffOverlayComponent.handleEventFn(&component, &host, &click, &actions));
     try std.testing.expectEqual(@as(usize, 42), actions.pop().?.SendDocumentReview);
+
+    const review_id = component.document_review_id;
+    component.document_send_pending = true;
+    try std.testing.expect(DiffOverlayComponent.handleEventFn(&component, &host, &click, &actions));
+    try std.testing.expect(actions.pop() == null);
+    component.finishReviewSend(review_id, false, 6);
+    try std.testing.expect(component.canSendReview(review_id));
+    try std.testing.expect(component.hasUnsentComments());
+    component.document_send_pending = true;
+    component.finishReviewSend(review_id + 1, true, 7);
+    try std.testing.expect(component.isShown());
+    component.finishReviewSend(review_id, true, 8);
+    try std.testing.expect(!component.isShown());
 }
 
 test "a document notification preserves an unfinished git diff comment" {

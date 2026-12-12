@@ -78,6 +78,10 @@ const PendingSessionSend = struct {
     expected_agent: session_state.AgentKind,
     deadline_ms: i64,
     kind: PendingSessionSendKind,
+    review: ?struct {
+        overlay: *ui_mod.diff_overlay.DiffOverlayComponent,
+        id: u64,
+    } = null,
 };
 
 const pending_session_send_timeout_ms: i64 = 10_000;
@@ -603,52 +607,38 @@ fn drainPendingSessionSends(
     while (idx < pending_sends.items.len) {
         const pending = pending_sends.items[idx];
         const label = pendingSendLabel(pending.kind);
-        var remove = false;
-
+        var delivered = false;
         const session_idx = findSessionIndexById(sessions, pending.session_id);
         if (session_idx == null or sessions[session_idx.?].dead) {
             ui.showToast("The target terminal is no longer available", now);
             log.warn("dropping pending {s} for missing session id {d}", .{ label, pending.session_id });
-            remove = true;
         } else {
             const session = sessions[session_idx.?];
-            if (session.detectForegroundAgent()) |actual_agent| {
-                if (actual_agent == pending.expected_agent and pendingSendReady(session, pending)) {
-                    sendPendingSessionText(allocator, session, pending) catch |err| {
-                        log.warn("failed to send pending {s}: {}", .{ label, err });
-                        ui.showToast("Could not send the pending agent context", now);
-                    };
-                    remove = true;
-                }
+            const confirmed = session.detectForegroundAgent() == pending.expected_agent;
+            const ready = pendingSendReady(session, pending);
+            if ((!confirmed or !ready) and now < pending.deadline_ms) {
+                idx += 1;
+                continue;
             }
 
-            if (!remove and now >= pending.deadline_ms) {
-                if (pendingSendReady(session, pending)) {
-                    log.warn(
-                        "pending {s}: expected agent {s} not confirmed in session id {d} by deadline; sending anyway",
-                        .{ label, pending.expected_agent.name(), pending.session_id },
-                    );
-                    sendPendingSessionText(allocator, session, pending) catch |err| {
-                        log.warn("failed to send pending {s} after deadline: {}", .{ label, err });
-                        ui.showToast("Could not send the pending agent context", now);
-                    };
-                } else {
-                    log.warn(
-                        "pending {s}: agent {s} did not enable bracketed paste in session id {d} by deadline",
-                        .{ label, pending.expected_agent.name(), pending.session_id },
-                    );
-                    ui.showToast("Codex did not become ready for the prompt", now);
+            if (!confirmed and pending.review != null) {
+                ui.showToast("The selected agent did not become ready for the review", now);
+            } else if (!ready) {
+                ui.showToast("Codex did not become ready for the prompt", now);
+            } else {
+                if (!confirmed) log.warn("pending {s}: expected agent {s} not confirmed in session id {d} by deadline; sending anyway", .{ label, pending.expected_agent.name(), pending.session_id });
+                if (sendPendingSessionText(allocator, session, pending)) {
+                    delivered = true;
+                } else |err| {
+                    log.warn("failed to send pending {s}: {}", .{ label, err });
+                    ui.showToast("Could not send the pending agent context", now);
                 }
-                remove = true;
             }
         }
 
-        if (remove) {
-            allocator.free(pending.text);
-            _ = pending_sends.orderedRemove(idx);
-        } else {
-            idx += 1;
-        }
+        if (pending.review) |review| review.overlay.finishReviewSend(review.id, delivered, now);
+        allocator.free(pending.text);
+        _ = pending_sends.orderedRemove(idx);
     }
 }
 
@@ -1890,6 +1880,7 @@ fn despawnSessionAt(
 fn handleLaunchAgentWithContext(
     context: *const SpawnSessionContext,
     action: ui_types.LaunchAgentWithContextAction,
+    overlay: *ui_mod.diff_overlay.DiffOverlayComponent,
     pending_sends: *std.ArrayList(PendingSessionSend),
     ui: *ui_mod.UiRoot,
 ) void {
@@ -1897,6 +1888,12 @@ fn handleLaunchAgentWithContext(
     const sessions = context.sessions;
     const now = context.now;
     defer allocator.free(action.agent_command);
+    if (action.document_review_id) |id| {
+        if (!overlay.canSendReview(id)) {
+            allocator.free(action.prompt);
+            return;
+        }
+    }
 
     const agent = session_state.AgentKind.fromString(action.agent_command) orelse {
         allocator.free(action.prompt);
@@ -1954,6 +1951,7 @@ fn handleLaunchAgentWithContext(
         .expected_agent = agent,
         .deadline_ms = now + pending_session_send_timeout_ms,
         .kind = .selection_agent,
+        .review = if (action.document_review_id) |id| .{ .overlay = overlay, .id = id } else null,
     }) catch |err| {
         allocator.free(action.prompt);
         log.warn("failed to queue selection agent prompt: {}", .{err});
@@ -1961,6 +1959,10 @@ fn handleLaunchAgentWithContext(
         return;
     };
 
+    if (action.document_review_id != null) {
+        overlay.document_send_pending = true;
+        ui.showToast("Waiting for the selected agent to receive the review", now);
+    }
     context.session_interaction_component.clearSelection(source_idx);
 }
 
@@ -4141,10 +4143,10 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                 selection_agent_overlay_component.open(selection_action.selected_text, selection_action.session_id, now);
             },
             .LaunchAgentWithContext => |launch_action| {
-                handleLaunchAgentWithContext(&spawn_context, launch_action, &pending_sends, &ui);
+                handleLaunchAgentWithContext(&spawn_context, launch_action, diff_overlay_component, &pending_sends, &ui);
             },
             .SendDocumentReview => |source_id| {
-                if (!diff_overlay_component.isShown() or diff_overlay_component.documentSessionId() != source_id) continue;
+                if (!diff_overlay_component.isShown() or diff_overlay_component.document_send_pending or diff_overlay_component.documentSessionId() != source_id) continue;
                 const target = findSessionIndexById(sessions, source_id) orelse {
                     ui.showToast("The terminal that opened this review has closed", now);
                     continue;
@@ -4160,7 +4162,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                 if (sessions[target].detectForegroundAgent() == null) {
                     // A plain shell (or another foreground program) cannot accept a review prompt.
                     // Give the user the same agent chooser as selection-to-agent.
-                    selection_agent_overlay_component.open(feedback, source_id, now);
+                    selection_agent_overlay_component.openDocumentReview(feedback, source_id, diff_overlay_component.document_review_id, now);
                     continue;
                 }
                 defer allocator.free(feedback);
