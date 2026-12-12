@@ -32,6 +32,10 @@ pub const wave_row_anim_ms: i64 = 150;
 pub const wave_amplitude: f32 = 0.08;
 pub const nav_wave_amplitude: f32 = 0.02;
 pub const wave_strip_height: i64 = 8;
+
+pub fn navWaveActive(start_time_ms: i64, now_ms: i64) bool {
+    return start_time_ms > 0 and now_ms >= start_time_ms and now_ms - start_time_ms < nav_wave_total_ms;
+}
 const selection_pill_width: c_int = 42;
 const selection_pill_height: c_int = 30;
 
@@ -1731,6 +1735,16 @@ test "setAttention does not affect nav_wave_start_time" {
 
 test "nav_wave_amplitude is smaller than wave_amplitude" {
     try testing.expect(nav_wave_amplitude < wave_amplitude);
+}
+
+test "nav wave active state covers only its animated frames" {
+    const start_time_ms: i64 = 1000;
+
+    try testing.expect(!navWaveActive(0, start_time_ms));
+    try testing.expect(!navWaveActive(start_time_ms, start_time_ms - 1));
+    try testing.expect(navWaveActive(start_time_ms, start_time_ms));
+    try testing.expect(navWaveActive(start_time_ms, start_time_ms + nav_wave_total_ms - 1));
+    try testing.expect(!navWaveActive(start_time_ms, start_time_ms + nav_wave_total_ms));
 }
 
 test "cellCodepoint honors content_tag for text and non-text cells" {

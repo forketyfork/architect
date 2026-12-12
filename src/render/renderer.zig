@@ -1234,9 +1234,8 @@ fn currentWaveEffect(view: *const SessionViewState, current_time_ms: i64) ?WaveE
     const wave_elapsed_ms: f32 = if (wave_active) @as(f32, @floatFromInt(current_time_ms - view.wave_start_time)) else 0;
     const is_waving = wave_active and wave_elapsed_ms < wave_total;
 
-    const nav_wave_active = view.nav_wave_start_time > 0 and current_time_ms >= view.nav_wave_start_time;
-    const nav_wave_elapsed_ms: f32 = if (nav_wave_active) @as(f32, @floatFromInt(current_time_ms - view.nav_wave_start_time)) else 0;
-    const is_nav_waving = nav_wave_active and nav_wave_elapsed_ms < nav_wave_total;
+    const is_nav_waving = session_interaction.navWaveActive(view.nav_wave_start_time, current_time_ms);
+    const nav_wave_elapsed_ms: f32 = if (is_nav_waving) @as(f32, @floatFromInt(current_time_ms - view.nav_wave_start_time)) else 0;
 
     if (is_waving) {
         return .{
