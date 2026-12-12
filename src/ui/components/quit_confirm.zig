@@ -1,8 +1,8 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const colors = @import("../../colors.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 const dpi = @import("../../dpi.zig");
@@ -20,8 +20,7 @@ pub const QuitConfirmComponent = struct {
     dirty: bool = true,
     process_count: usize = 0,
     escape_pressed: bool = false,
-    cancel_hovered: bool = false,
-    quit_hovered: bool = false,
+    pointer: button.DialogPointer = .{},
     cancel_button: button.ButtonTexture = .{},
     quit_button: button.ButtonTexture = .{},
 
@@ -35,7 +34,6 @@ pub const QuitConfirmComponent = struct {
 
     const modal_width: c_int = 520;
     const modal_height: c_int = 220;
-    const modal_radius: c_int = 12;
     const padding: c_int = 24;
     const title_size: c_int = 22;
     const body_size: c_int = 16;
@@ -70,6 +68,7 @@ pub const QuitConfirmComponent = struct {
 
     pub fn show(self: *QuitConfirmComponent, process_count: usize) void {
         self.visible = true;
+        self.pointer = .{};
         self.escape_pressed = false;
         if (process_count != self.process_count) {
             self.process_count = process_count;
@@ -122,35 +121,21 @@ pub const QuitConfirmComponent = struct {
                     return true;
                 }
             },
-            c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
-                const mouse_x: c_int = @intFromFloat(event.button.x);
-                const mouse_y: c_int = @intFromFloat(event.button.y);
+            c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP, c.SDL_EVENT_MOUSE_MOTION, c.SDL_EVENT_WINDOW_FOCUS_LOST, c.SDL_EVENT_WINDOW_MOUSE_LEAVE => {
                 const modal = self.modalRect(host);
                 const buttons = self.buttonRects(modal, host.ui_scale);
-                if (geom.containsPoint(buttons.quit, mouse_x, mouse_y)) {
-                    actions.append(.ConfirmQuit) catch |err| {
-                        log.warn("failed to queue quit confirmation: {}", .{err});
-                    };
+                if (event.type == c.SDL_EVENT_MOUSE_BUTTON_DOWN and !geom.containsPoint(modal, @intFromFloat(event.button.x), @intFromFloat(event.button.y))) {
                     self.visible = false;
                     return true;
                 }
-                if (geom.containsPoint(buttons.cancel, mouse_x, mouse_y)) {
+                if (self.pointer.handle(event, buttons.cancel, buttons.quit)) |target| {
+                    if (target == .confirm) {
+                        actions.append(.ConfirmQuit) catch |err| {
+                            log.warn("failed to queue quit confirmation: {}", .{err});
+                        };
+                    }
                     self.visible = false;
-                    return true;
                 }
-                if (geom.containsPoint(modal, mouse_x, mouse_y)) {
-                    return true;
-                }
-                self.visible = false;
-                return true;
-            },
-            c.SDL_EVENT_MOUSE_MOTION => {
-                const mouse_x: c_int = @intFromFloat(event.motion.x);
-                const mouse_y: c_int = @intFromFloat(event.motion.y);
-                const modal = self.modalRect(host);
-                const buttons = self.buttonRects(modal, host.ui_scale);
-                self.cancel_hovered = geom.containsPoint(buttons.cancel, mouse_x, mouse_y);
-                self.quit_hovered = geom.containsPoint(buttons.quit, mouse_x, mouse_y);
             },
             else => {},
         }
@@ -183,24 +168,8 @@ pub const QuitConfirmComponent = struct {
         const message_tex = self.message_tex orelse return;
         const body_fonts = cache.get(self.body_font_size) catch return;
 
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        _ = c.SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
-        const overlay = c.SDL_FRect{
-            .x = 0,
-            .y = 0,
-            .w = @floatFromInt(host.window_w),
-            .h = @floatFromInt(host.window_h),
-        };
-        _ = c.SDL_RenderFillRect(renderer, &overlay);
-
         const modal = self.modalRect(host);
-        const sel = host.theme.selection;
-        const modal_r = dpi.scale(modal_radius, host.ui_scale);
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 240);
-        primitives.fillRoundedRect(renderer, modal, modal_r);
-        const acc = host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, 255);
-        primitives.drawRoundedBorder(renderer, modal, modal_r);
+        @import("modal_frame.zig").renderScrimAndPanel(renderer, host, modal, dpi.scale(material.Radius.panel, host.ui_scale));
 
         self.renderText(renderer, modal, host.ui_scale, title_tex, message_tex);
         self.renderButtons(renderer, modal, host.ui_scale, host.theme, body_fonts.regular);
@@ -237,7 +206,7 @@ pub const QuitConfirmComponent = struct {
             .w = @floatFromInt(buttons.cancel.w),
             .h = @floatFromInt(buttons.cancel.h),
         };
-        button.renderButton(renderer, font, cancel_rect, "Cancel", .default, theme, ui_scale, &self.cancel_button, self.cancel_hovered);
+        button.renderButton(renderer, font, cancel_rect, "Cancel", .default, theme, ui_scale, &self.cancel_button, self.pointer.state(.cancel));
 
         const quit_rect = c.SDL_FRect{
             .x = @floatFromInt(buttons.quit.x),
@@ -245,7 +214,7 @@ pub const QuitConfirmComponent = struct {
             .w = @floatFromInt(buttons.quit.w),
             .h = @floatFromInt(buttons.quit.h),
         };
-        button.renderButton(renderer, font, quit_rect, "Quit", .danger, theme, ui_scale, &self.quit_button, self.quit_hovered);
+        button.renderButton(renderer, font, quit_rect, "Quit", .danger, theme, ui_scale, &self.quit_button, self.pointer.state(.confirm));
     }
 
     fn modalRect(self: *QuitConfirmComponent, host: *const types.UiHost) geom.Rect {

@@ -1,17 +1,16 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const env = @import("../../env.zig");
 const colors = @import("../../colors.zig");
 const config = @import("../../config.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 const dpi = @import("../../dpi.zig");
 const FirstFrameGuard = @import("../first_frame_guard.zig").FirstFrameGuard;
 const ExpandingOverlay = @import("expanding_overlay.zig").ExpandingOverlay;
 const GlyphBadge = @import("glyph_badge.zig").GlyphBadge;
-const flowing_line = @import("flowing_line.zig");
 const search_utils = @import("search_utils.zig");
 const text_edit = @import("../text_edit.zig");
 const text_render = @import("../text_render.zig");
@@ -33,14 +32,14 @@ pub const RecentFoldersOverlayComponent = struct {
     focused_busy: bool = false,
     pill_interactive: bool = true,
     cache: ?*Cache = null,
-    flow_animation_start_ms: i64 = 0,
 
+    search_textures: search_utils.SearchTextures = .{},
     search: text_edit.TextInput = .{ .separators = text_edit.path_separators, .accepts = text_edit.isSingleLineChar },
 
     const button_size_small: c_int = 40;
     const button_size_large: c_int = 400;
     const button_margin: c_int = 20;
-    const button_animation_duration_ms: i64 = 200;
+    const button_animation_duration_ms = @import("../../anim/easing.zig").popover_ms;
     const line_height: c_int = 28;
     const max_display: usize = 10;
     const search_bar_height: c_int = 28;
@@ -89,6 +88,7 @@ pub const RecentFoldersOverlayComponent = struct {
         self.clearFolders();
         self.all_folders.deinit(self.allocator);
         self.filtered_indices.deinit(self.allocator);
+        self.search_textures.deinit(self.allocator);
         self.search.deinit(self.allocator);
         self.allocator.destroy(self);
     }
@@ -310,7 +310,6 @@ pub const RecentFoldersOverlayComponent = struct {
         self.search.clear();
         self.refilter();
         self.hovered_entry = null;
-        self.flow_animation_start_ms = 0;
     }
 
     fn hitTest(self_ptr: *anyopaque, host: *const types.UiHost, x: c_int, y: c_int) bool {
@@ -349,11 +348,8 @@ pub const RecentFoldersOverlayComponent = struct {
 
         if (self.overlay.settle(host.now_ms)) |settled| {
             self.first_frame.markTransition();
-            if (settled == .Open) {
-                self.flow_animation_start_ms = host.now_ms;
-            } else {
+            if (settled == .Closed) {
                 self.hovered_entry = null;
-                self.flow_animation_start_ms = 0;
             }
         }
 
@@ -369,25 +365,20 @@ pub const RecentFoldersOverlayComponent = struct {
         if (!self.pillVisible(ui_host)) return;
 
         const rect = self.overlay.rect(ui_host.now_ms, ui_host.window_w, ui_host.window_h, ui_host.ui_scale);
-        const radius: c_int = 8;
-
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const sel = ui_host.theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 245);
-        primitives.fillRoundedRect(renderer, rect, radius);
-
-        const accent = ui_host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, 255);
-        primitives.drawRoundedBorder(renderer, rect, radius);
+        self.overlay.renderSurface(renderer, rect, ui_host.theme, ui_host.ui_scale);
 
         if (self.overlay.state != .Closed) {
             _ = self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme);
         }
 
-        switch (self.overlay.state) {
-            .Closed, .Collapsing, .Expanding => self.badge.render(self.allocator, renderer, rect, ui_host.ui_scale, assets, ui_host.theme),
-            .Open => self.renderOverlay(renderer, ui_host, rect, ui_host.ui_scale, assets, ui_host.theme),
+        if (self.overlay.state == .Closed) {
+            self.badge.render(self.allocator, renderer, rect, ui_host.ui_scale, assets, ui_host.theme);
+            return;
         }
+        const content = self.overlay.contentRect(rect, ui_host.ui_scale);
+        const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
+        defer if (clip) |saved| saved.restore();
+        self.renderOverlay(renderer, ui_host, content, ui_host.ui_scale, assets, ui_host.theme);
     }
 
     fn renderOverlay(self: *RecentFoldersOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) void {
@@ -417,6 +408,7 @@ pub const RecentFoldersOverlayComponent = struct {
             .h = dpi.scale(search_bar_height, ui_scale),
         };
         search_utils.renderSearchBar(
+            &self.search_textures,
             self.allocator,
             renderer,
             host,
@@ -444,54 +436,9 @@ pub const RecentFoldersOverlayComponent = struct {
 
             // Highlight background for selected or hovered
             if (is_selected or is_hovered) {
-                const highlight_y = @as(f32, @floatFromInt(y_offset - dpi.scale(4, ui_scale)));
-                const highlight_h = @as(f32, @floatFromInt(scaled_line_height));
-                const fade_width: f32 = @as(f32, @floatFromInt(dpi.scale(40, ui_scale)));
-                const rect_x: f32 = @floatFromInt(rect.x);
-                const rect_w: f32 = @floatFromInt(rect.w);
-
-                const center_rect = c.SDL_FRect{
-                    .x = rect_x + fade_width,
-                    .y = highlight_y,
-                    .w = rect_w - 2.0 * fade_width,
-                    .h = highlight_h,
-                };
-
-                const acc = theme.accent;
-                const alpha: u8 = if (is_selected) 60 else 40;
-                _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, alpha);
-                _ = c.SDL_RenderFillRect(renderer, &center_rect);
-
-                // Fade strips
-                const strips_count = 6;
-                var i: usize = 0;
-                while (i < strips_count) : (i += 1) {
-                    const progress = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(strips_count));
-                    const strip_w = fade_width / @as(f32, @floatFromInt(strips_count));
-
-                    const left_alpha = @as(u8, @intFromFloat(@as(f32, @floatFromInt(alpha)) * progress));
-                    const left_strip = c.SDL_FRect{
-                        .x = rect_x + @as(f32, @floatFromInt(i)) * strip_w,
-                        .y = highlight_y,
-                        .w = strip_w,
-                        .h = highlight_h,
-                    };
-                    _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, left_alpha);
-                    _ = c.SDL_RenderFillRect(renderer, &left_strip);
-
-                    const right_alpha = @as(u8, @intFromFloat(@as(f32, @floatFromInt(alpha)) * (1.0 - progress)));
-                    const right_strip = c.SDL_FRect{
-                        .x = rect_x + rect_w - fade_width + @as(f32, @floatFromInt(i)) * strip_w,
-                        .y = highlight_y,
-                        .w = strip_w,
-                        .h = highlight_h,
-                    };
-                    _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, right_alpha);
-                    _ = c.SDL_RenderFillRect(renderer, &right_strip);
-                }
+                material.listRow(renderer, rect, y_offset, scaled_line_height, ui_scale, theme.accent, is_selected);
             }
 
-            // Render hotkey
             _ = c.SDL_RenderTexture(renderer, entry_tex.hotkey.tex, null, &c.SDL_FRect{
                 .x = @floatFromInt(rect.x + scaled_margin),
                 .y = @floatFromInt(y_offset),
@@ -521,12 +468,6 @@ pub const RecentFoldersOverlayComponent = struct {
                     entry_tex.displayed_text,
                     query,
                 );
-            }
-
-            // Render flowing line for selected entry
-            if (is_selected) {
-                const flow_y = y_offset + @divFloor(entry_tex.path.h, 2);
-                flowing_line.render(renderer, self.flow_animation_start_ms, host.now_ms, rect, flow_y, ui_scale, theme);
             }
 
             y_offset += scaled_line_height;
@@ -1084,7 +1025,6 @@ test "busy update immediately closes the recent folders picker" {
     t.comp.overlay.state = .Open;
     t.comp.escape_pressed = true;
     t.comp.hovered_entry = 0;
-    t.comp.flow_animation_start_ms = 123;
     try t.comp.search.buf.appendSlice(testing.allocator, "before");
 
     var host = testHost(200, &t.theme);
@@ -1097,7 +1037,6 @@ test "busy update immediately closes the recent folders picker" {
     try testing.expectEqualStrings("", t.comp.search.text());
     try testing.expectEqual(@as(?usize, null), t.comp.hovered_entry);
     try testing.expect(t.comp.escape_pressed);
-    try testing.expectEqual(@as(i64, 0), t.comp.flow_animation_start_ms);
 
     try testing.expect(t.sendWithBusy(keyUpEvent(c.SDLK_ESCAPE), 200, true));
     try testing.expect(!t.comp.escape_pressed);

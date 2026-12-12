@@ -1,3 +1,4 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const colors = @import("../../colors.zig");
@@ -5,24 +6,17 @@ const geom = @import("../../geom.zig");
 const types = @import("../types.zig");
 const text_edit = @import("../text_edit.zig");
 const dpi = @import("../../dpi.zig");
-const flowing_line = @import("flowing_line.zig");
 const search_utils = @import("search_utils.zig");
 const font_cache_mod = @import("../../font_cache.zig");
 const model = @import("pr_dropdown_model.zig");
 
 const log = std.log.scoped(.pr_dropdown);
 const TextTex = search_utils.TextTex;
-const glyph_horizontal_padding: c_int = 8;
 
 pub const EntryTex = struct {
     hotkey: TextTex,
     label: TextTex,
     displayed_text: []const u8,
-};
-
-pub const GlyphSize = struct {
-    width: f32,
-    height: f32,
 };
 
 pub const Cache = struct {
@@ -45,61 +39,33 @@ pub const RenderState = struct {
     prs: []const model.PullRequest,
     filtered_indices: []const usize,
     search_query: *const text_edit.TextInput,
+    search_textures: *search_utils.SearchTextures,
     selected_index: usize,
     hovered_entry: ?usize,
     fetch_status: model.FetchStatus,
     fetch_error: ?[]const u8,
 };
 
-pub fn renderGlyph(
-    renderer: *c.SDL_Renderer,
-    rect: geom.Rect,
-    ui_scale: f32,
-    current_pr_number: ?u32,
-    assets: *types.UiAssets,
-    theme: *const colors.Theme,
-) void {
-    const cache = assets.font_cache orelse return;
-    const font_size = dpi.scale(@max(12, @min(20, @divFloor(rect.h, 2))), ui_scale);
-    const fonts = cache.get(font_size) catch return;
+pub const PrBadge = struct {
+    glyph: @import("glyph_badge.zig").GlyphBadge = .{ .text = "⌘P" },
+    number: ?u32 = null,
+    buffer: [16]u8 = undefined,
 
-    var label_buf: [16]u8 = undefined;
-    const label = if (current_pr_number) |number|
-        std.fmt.bufPrint(&label_buf, "#{d}", .{number}) catch "⌘P"
-    else
-        "⌘P";
-
-    const fg = theme.foreground;
-    const fg_color = c.SDL_Color{ .r = fg.r, .g = fg.g, .b = fg.b, .a = 255 };
-    const surface = c.TTF_RenderText_Blended(fonts.regular, label.ptr, @intCast(label.len), fg_color) orelse return;
-    defer c.SDL_DestroySurface(surface);
-    const texture = c.SDL_CreateTextureFromSurface(renderer, surface) orelse return;
-    defer c.SDL_DestroyTexture(texture);
-
-    var tw: f32 = 0;
-    var th: f32 = 0;
-    _ = c.SDL_GetTextureSize(texture, &tw, &th);
-    const glyph_size = if (current_pr_number != null)
-        fitPrGlyphSize(rect.w, ui_scale, .{ .width = tw, .height = th })
-    else
-        GlyphSize{ .width = tw, .height = th };
-    const dest = c.SDL_FRect{
-        .x = @floatFromInt(rect.x + @divFloor(rect.w - @as(c_int, @intFromFloat(glyph_size.width)), 2)),
-        .y = @floatFromInt(rect.y + @divFloor(rect.h - @as(c_int, @intFromFloat(glyph_size.height)), 2)),
-        .w = glyph_size.width,
-        .h = glyph_size.height,
-    };
-    _ = c.SDL_RenderTexture(renderer, texture, null, &dest);
-}
-
-pub fn fitPrGlyphSize(rect_width: c_int, ui_scale: f32, size: GlyphSize) GlyphSize {
-    const max_width: c_int = @max(1, rect_width - dpi.scale(glyph_horizontal_padding, ui_scale));
-    const max_width_f: f32 = @floatFromInt(max_width);
-    if (size.width <= max_width_f) return size;
-
-    const scale = max_width_f / size.width;
-    return .{ .width = max_width_f, .height = size.height * scale };
-}
+    pub fn setNumber(self: *PrBadge, number: ?u32) void {
+        if (self.number == number) return;
+        const label = if (number) |value|
+            std.fmt.bufPrintSentinel(&self.buffer, "#{d}", .{value}, 0) catch |err| {
+                log.err("failed to format PR number: {}", .{err});
+                return;
+            }
+        else
+            "⌘P";
+        self.glyph.deinit();
+        self.number = number;
+        self.glyph.text = label;
+        self.glyph.fit_width = number != null;
+    }
+};
 
 pub fn ensureCache(
     state: RenderState,
@@ -247,7 +213,6 @@ pub fn renderOverlay(
     theme: *const colors.Theme,
     cache: *const Cache,
     state: RenderState,
-    flow_animation_start_ms: i64,
 ) void {
     const scaled_margin: c_int = dpi.scale(20, ui_scale);
     const scaled_line_height: c_int = dpi.scale(28, ui_scale);
@@ -271,6 +236,7 @@ pub fn renderOverlay(
         .h = dpi.scale(28, ui_scale),
     };
     search_utils.renderSearchBar(
+        state.search_textures,
         state.allocator,
         renderer,
         host,
@@ -306,49 +272,7 @@ pub fn renderOverlay(
         const is_hovered = if (state.hovered_entry) |hovered| hovered == idx else false;
 
         if (is_selected or is_hovered) {
-            const highlight_y = @as(f32, @floatFromInt(y_offset - dpi.scale(4, ui_scale)));
-            const highlight_h = @as(f32, @floatFromInt(scaled_line_height));
-            const fade_width: f32 = @as(f32, @floatFromInt(dpi.scale(40, ui_scale)));
-            const rect_x: f32 = @floatFromInt(rect.x);
-            const rect_w: f32 = @floatFromInt(rect.w);
-
-            const center_rect = c.SDL_FRect{
-                .x = rect_x + fade_width,
-                .y = highlight_y,
-                .w = rect_w - 2.0 * fade_width,
-                .h = highlight_h,
-            };
-            const acc = theme.accent;
-            const alpha: u8 = if (is_selected) 60 else 40;
-            _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, alpha);
-            _ = c.SDL_RenderFillRect(renderer, &center_rect);
-
-            const strips_count = 6;
-            var i: usize = 0;
-            while (i < strips_count) : (i += 1) {
-                const progress = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(strips_count));
-                const strip_w = fade_width / @as(f32, @floatFromInt(strips_count));
-
-                const left_alpha = @as(u8, @intFromFloat(@as(f32, @floatFromInt(alpha)) * progress));
-                const left_strip = c.SDL_FRect{
-                    .x = rect_x + @as(f32, @floatFromInt(i)) * strip_w,
-                    .y = highlight_y,
-                    .w = strip_w,
-                    .h = highlight_h,
-                };
-                _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, left_alpha);
-                _ = c.SDL_RenderFillRect(renderer, &left_strip);
-
-                const right_alpha = @as(u8, @intFromFloat(@as(f32, @floatFromInt(alpha)) * (1.0 - progress)));
-                const right_strip = c.SDL_FRect{
-                    .x = rect_x + rect_w - fade_width + @as(f32, @floatFromInt(i)) * strip_w,
-                    .y = highlight_y,
-                    .w = strip_w,
-                    .h = highlight_h,
-                };
-                _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, right_alpha);
-                _ = c.SDL_RenderFillRect(renderer, &right_strip);
-            }
+            material.listRow(renderer, rect, y_offset, scaled_line_height, ui_scale, theme.accent, is_selected);
         }
 
         _ = c.SDL_RenderTexture(renderer, entry_tex.hotkey.tex, null, &c.SDL_FRect{
@@ -378,11 +302,6 @@ pub fn renderOverlay(
                 entry_tex.displayed_text,
                 query,
             );
-        }
-
-        if (is_selected) {
-            const flow_y = y_offset + @divFloor(entry_tex.label.h, 2);
-            flowing_line.render(renderer, flow_animation_start_ms, host.now_ms, rect, flow_y, ui_scale, theme);
         }
 
         y_offset += scaled_line_height;
@@ -514,12 +433,14 @@ fn truncateTextRight(text: []const u8, font: *c.TTF_Font, max_width: c_int, buf:
     return text[0..@min(text.len, buf.len)];
 }
 
-test "PR id glyph scales to fit the pill" {
-    const fitted = fitPrGlyphSize(40, 1, .{ .width = 50, .height = 25 });
-    try std.testing.expectEqual(@as(f32, 32), fitted.width);
-    try std.testing.expectEqual(@as(f32, 16), fitted.height);
-
-    const short = fitPrGlyphSize(40, 1, .{ .width = 24, .height = 12 });
-    try std.testing.expectEqual(@as(f32, 24), short.width);
-    try std.testing.expectEqual(@as(f32, 12), short.height);
+test "pull request badge changes between the shortcut and the current branch number" {
+    var badge = PrBadge{};
+    badge.setNumber(std.math.maxInt(u32));
+    try std.testing.expectEqualStrings("#4294967295", badge.glyph.text);
+    try std.testing.expect(badge.glyph.fit_width);
+    badge.setNumber(21);
+    try std.testing.expectEqualStrings("#21", badge.glyph.text);
+    badge.setNumber(null);
+    try std.testing.expectEqualStrings("⌘P", badge.glyph.text);
+    try std.testing.expect(!badge.glyph.fit_width);
 }

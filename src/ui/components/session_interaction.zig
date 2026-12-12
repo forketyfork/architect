@@ -1,3 +1,4 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const ghostty_vt = @import("ghostty-vt");
@@ -15,7 +16,6 @@ const app_state = @import("../../app/app_state.zig");
 const types = @import("../types.zig");
 const scrollbar = @import("scrollbar.zig");
 const view_state = @import("../session_view_state.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const glyph_badge = @import("glyph_badge.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 
@@ -38,6 +38,7 @@ const selection_pill_height: c_int = 30;
 const CursorKind = enum { arrow, ibeam, pointer };
 
 pub const SessionInteractionComponent = struct {
+    animations_enabled: bool = true,
     allocator: std.mem.Allocator,
     opener: *open_url.Opener,
     sessions: []*SessionState,
@@ -151,7 +152,7 @@ pub const SessionInteractionComponent = struct {
         if (idx >= self.views.len or idx >= self.sessions.len) return;
         const view = &self.views[idx];
         if (attention) {
-            view.wave_start_time = now_ms;
+            view.wave_start_time = if (self.animations_enabled) now_ms else 0;
             view.attention = true;
             self.sessions[idx].markDirty();
         } else {
@@ -163,6 +164,7 @@ pub const SessionInteractionComponent = struct {
 
     pub fn triggerNavWave(self: *SessionInteractionComponent, idx: usize, now_ms: i64) void {
         if (idx >= self.views.len or idx >= self.sessions.len) return;
+        if (!self.animations_enabled) return;
         self.views[idx].nav_wave_start_time = now_ms;
         self.sessions[idx].markDirty();
     }
@@ -509,17 +511,8 @@ pub const SessionInteractionComponent = struct {
         const self: *SessionInteractionComponent = @ptrCast(@alignCast(self_ptr));
         const pill_rect = self.selectionPillRect(host) orelse return;
 
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const accent = host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, 235);
-        primitives.fillRoundedRect(renderer, pill_rect, @divFloor(pill_rect.h, 2));
-        if (self.selection_pill_hovered) {
-            _ = c.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 32);
-            primitives.fillRoundedRect(renderer, pill_rect, @divFloor(pill_rect.h, 2));
-        }
+        material.control(renderer, pill_rect, @divFloor(pill_rect.h, 2), host.theme.accent, if (self.selection_pill_hovered) 1 else 0, 1);
         const fg = host.theme.background;
-        _ = c.SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, 255);
-        primitives.drawRoundedBorder(renderer, pill_rect, @divFloor(pill_rect.h, 2));
         self.selection_pill_badge.renderWithColor(self.allocator, renderer, pill_rect, host.ui_scale, assets, .{
             .r = fg.r,
             .g = fg.g,

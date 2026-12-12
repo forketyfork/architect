@@ -1,3 +1,4 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const app_state = @import("../../app/app_state.zig");
 const c = @import("../../c.zig");
@@ -58,11 +59,14 @@ pub fn minCellHeight(ui_scale: f32) c_int {
 
 pub const CwdBarComponent = struct {
     allocator: std.mem.Allocator,
+    animations_enabled: bool = true,
+    first_frame: @import("../first_frame_guard.zig").FirstFrameGuard = .{},
     font_generation: u64 = 0,
     session_caches: []SessionCache = &.{},
     max_sessions: usize = 0,
 
     const SessionCache = struct {
+        focus: @import("../../anim/easing.zig").Response = .{},
         basename_tex: ?*c.SDL_Texture = null,
         parent_tex: ?*c.SDL_Texture = null,
         basename_w: c_int = 0,
@@ -162,11 +166,19 @@ pub const CwdBarComponent = struct {
         return false;
     }
 
-    fn update(_: *anyopaque, _: *const types.UiHost, _: *types.UiActionQueue) void {}
+    fn update(ptr: *anyopaque, host: *const types.UiHost, _: *types.UiActionQueue) void {
+        const self: *CwdBarComponent = @ptrCast(@alignCast(ptr));
+        const animate = self.animations_enabled and host.view_mode == .Grid;
+        for (self.session_caches, 0..) |*cache, i| {
+            cache.focus.retarget(if (i == host.focused_session) 1 else 0, host.now_ms, animate);
+            if (cache.focus.update(host.now_ms) and animate) self.first_frame.markTransition();
+        }
+    }
 
     fn wantsFrame(self_ptr: *anyopaque, host: *const types.UiHost) bool {
         const self: *CwdBarComponent = @ptrCast(@alignCast(self_ptr));
-        if (!marqueeEnabled(host.view_mode, host.window_focused)) return false;
+        if (self.first_frame.wantsFrame()) return true;
+        if (!self.animations_enabled or !marqueeEnabled(host.view_mode, host.window_focused)) return false;
 
         const bar_height = dpi.scale(cwd_bar_height, host.ui_scale);
         const border_thickness = dpi.scale(renderer_mod.grid_border_thickness, host.ui_scale);
@@ -211,6 +223,7 @@ pub const CwdBarComponent = struct {
     fn render(self_ptr: *anyopaque, host: *const types.UiHost, renderer: *c.SDL_Renderer, assets: *types.UiAssets) void {
         const self: *CwdBarComponent = @ptrCast(@alignCast(self_ptr));
 
+        self.first_frame.markDrawn();
         const cache = assets.font_cache orelse return;
         if (self.font_generation != cache.generation) {
             self.font_generation = cache.generation;
@@ -219,7 +232,13 @@ pub const CwdBarComponent = struct {
             }
         }
 
-        self.ensureCacheCapacity(host.sessions.len) catch return;
+        const previous = self.session_caches.len;
+        self.ensureCacheCapacity(host.sessions.len) catch |err| {
+            std.log.warn("failed to grow directory bar cache: {}", .{err});
+            return;
+        };
+        if (host.focused_session >= previous and host.focused_session < self.session_caches.len)
+            self.session_caches[host.focused_session].focus.retarget(1, host.now_ms, false);
 
         // CWD bar is only shown in Grid view (not full view or during animations)
         if (host.view_mode != .Grid) return;
@@ -236,7 +255,7 @@ pub const CwdBarComponent = struct {
             };
             self.renderCwdBar(renderer, i, info, cell_rect, host, cache, i);
             if (i == host.focused_session) {
-                renderer_mod.renderFocusBorder(renderer, cell_rect, info.attention, host.theme, host.ui_scale, false);
+                renderer_mod.renderFocusBorder(renderer, cell_rect, info.attention, host.theme, host.ui_scale);
             }
         }
     }
@@ -269,16 +288,7 @@ pub const CwdBarComponent = struct {
             .h = bar_height,
         };
 
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const sel = host.theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 230);
-        const bg_rect = c.SDL_FRect{
-            .x = @floatFromInt(bar_rect.x),
-            .y = @floatFromInt(bar_rect.y),
-            .w = @floatFromInt(bar_rect.w),
-            .h = @floatFromInt(bar_rect.h),
-        };
-        _ = c.SDL_RenderFillRect(renderer, &bg_rect);
+        material.bar(renderer, bar_rect, host.theme, self.session_caches[session_idx].focus.value);
 
         const font_px = dpi.scale(cwd_font_size, host.ui_scale);
         const fonts = cache.get(font_px) catch return;
@@ -315,6 +325,8 @@ pub const CwdBarComponent = struct {
                     const hotkey_x = bar_rect.x + bar_rect.w - hotkey_width - padding;
                     const hotkey_y = bar_rect.y + @divFloor(bar_rect.h - sc.hotkey_h, 2);
 
+                    const pad = dpi.scale(3, host.ui_scale);
+                    material.well(renderer, .{ .x = hotkey_x - pad, .y = hotkey_y - 1, .w = sc.hotkey_w + 2 * pad, .h = sc.hotkey_h + 2 }, pad, host.theme.background, material.alpha(host.theme.foreground, 55), 0.72);
                     _ = c.SDL_RenderTexture(renderer, hotkey_texture, null, &c.SDL_FRect{
                         .x = @floatFromInt(hotkey_x),
                         .y = @floatFromInt(hotkey_y),
@@ -449,7 +461,7 @@ pub const CwdBarComponent = struct {
             _ = c.SDL_SetRenderClipRect(renderer, &clip_rect);
 
             const scroll_range = parent_width - available_width;
-            const scroll_offset: c_int = if (marqueeEnabled(host.view_mode, host.window_focused))
+            const scroll_offset: c_int = if (self.animations_enabled and marqueeEnabled(host.view_mode, host.window_focused))
                 switch (marqueePhase(host.now_ms, scroll_range)) {
                     .idle_start => 0,
                     .scrolling => |offset| offset,

@@ -1,3 +1,4 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
@@ -59,6 +60,7 @@ pub const StoryOverlayComponent = struct {
     hover_start_ms: i64 = 0,
 
     search_active: bool = false,
+    search_textures: search_utils.SearchTextures = .{},
     search: text_edit.TextInput = .{ .separators = text_edit.prose_separators, .accepts = text_edit.isSingleLineChar },
     matches: std.ArrayList(SearchMatch) = .empty,
     selected_match: ?usize = null,
@@ -883,10 +885,7 @@ pub const StoryOverlayComponent = struct {
             };
             const corner_r = @divFloor(pill_rect.h, 2);
             const accent = host.theme.accent;
-            const bg_alpha: u8 = @intFromFloat(200.0 * progress);
-            _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-            _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, bg_alpha);
-            primitives.fillRoundedRect(renderer, pill_rect, corner_r);
+            material.control(renderer, pill_rect, corner_r, accent, 0, progress);
         }
 
         _ = c.SDL_SetTextureAlphaMod(tex.tex, @intFromFloat(255.0 * progress));
@@ -1126,7 +1125,7 @@ pub const StoryOverlayComponent = struct {
 
     fn renderSearchBar(self: *StoryOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, overlay_rect: geom.Rect, font_cache: *FontCache) !void {
         const rect = searchBarRect(host, overlay_rect);
-        try search_utils.renderSearchBar(self.allocator, renderer, host, rect, font_cache, &self.search, self.matches.items.len, self.selected_match);
+        try search_utils.renderSearchBar(&self.search_textures, self.allocator, renderer, host, rect, font_cache, &self.search, self.matches.items.len, self.selected_match);
     }
 
     // --- Title ---
@@ -1208,6 +1207,7 @@ pub const StoryOverlayComponent = struct {
         self.blocks.deinit(self.allocator);
         self.lines.deinit(self.allocator);
         self.anchor_positions.deinit(self.allocator);
+        self.search_textures.deinit(self.allocator);
         self.search.deinit(self.allocator);
         self.matches.deinit(self.allocator);
         self.link_hits.deinit(self.allocator);

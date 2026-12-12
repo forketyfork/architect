@@ -109,8 +109,14 @@ Omitted colors fall back to the built-in One Dark-inspired palette.
 ```toml
 [ui]
 show_hotkey_feedback = true  # Show hotkey hints overlay (default: true)
-enable_animations = true     # Enable expand/collapse animations (default: true)
+enable_animations = true     # Animate view changes and overlays (default: true)
 ```
+
+Architect reads the macOS Reduce Motion setting at launch. If Reduce Motion is on
+or `enable_animations` is false, view changes and shortcut panels settle immediately.
+Focus and attention remain visible through color and borders. Directory paths stay
+still, and notification messages keep their normal reading time. Restart Architect
+after changing either setting.
 
 ### Rendering Configuration
 

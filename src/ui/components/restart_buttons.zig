@@ -1,8 +1,8 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const colors = @import("../../colors.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 const font_cache = @import("../../font_cache.zig");
@@ -177,22 +177,7 @@ pub const RestartButtonsComponent = struct {
             .h = button_h,
         };
 
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const sel = theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 220);
-        primitives.fillRoundedRect(renderer, button_rect, restart_button_radius);
-
-        const acc = theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, 255);
-        primitives.drawRoundedBorder(renderer, button_rect, restart_button_radius);
-
-        const is_hovered = if (self.hovered_session) |h| h == session_idx else false;
-        if (is_hovered) {
-            _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-            _ = c.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 25);
-            primitives.fillRoundedRect(renderer, button_rect, restart_button_radius);
-        }
-
+        material.control(renderer, button_rect, restart_button_radius, theme.selection, if (self.hovered_session == session_idx) 1 else 0, 1);
         const text_x = button_x + restart_button_padding;
         const text_y = button_y + @divFloor(button_h - text_height, 2);
 

@@ -1,3 +1,4 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const input = @import("../../input/mapper.zig");
@@ -63,6 +64,7 @@ test "plain escape releases short taps and consumes completed holds" {
 pub const EscapeHoldComponent = struct {
     allocator: std.mem.Allocator,
     gesture: HoldGesture = .{},
+    animations_enabled: bool = true,
     font: *font_mod.Font,
     first_frame: FirstFrameGuard = .{},
 
@@ -73,8 +75,8 @@ pub const EscapeHoldComponent = struct {
     const esc_arc_segment_ms: i64 = esc_visible_duration_ms / esc_arc_count;
     const esc_indicator_margin: c_int = 40;
     const esc_indicator_radius: c_int = 30;
-    const pop_duration_ms: i64 = 150;
-    const pop_duration_ms_f: f32 = @floatFromInt(pop_duration_ms);
+    const easing = @import("../../anim/easing.zig");
+    const pop_duration_ms = easing.fade_ms;
 
     pub fn init(allocator: std.mem.Allocator, font: *font_mod.Font) !*EscapeHoldComponent {
         const comp = try allocator.create(EscapeHoldComponent);
@@ -162,43 +164,10 @@ pub const EscapeHoldComponent = struct {
 
         _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
 
-        const backdrop_radius = @as(f32, @floatFromInt(radius)) + @as(f32, @floatFromInt(dpi.scale(40, host.ui_scale)));
-        const backdrop_segments: usize = 64;
-        const shadow_layers: usize = 30;
-
-        const center_x_f = @as(f32, @floatFromInt(center_x));
-        const center_y_f = @as(f32, @floatFromInt(center_y));
-
-        var layer: usize = 0;
-        while (layer < shadow_layers) : (layer += 1) {
-            const layer_progress = @as(f32, @floatFromInt(layer)) / @as(f32, @floatFromInt(shadow_layers));
-            const layer_radius = backdrop_radius * (1.0 - layer_progress);
-            const alpha: u8 = @intFromFloat(180.0 * layer_progress);
-
-            const base_color = c.SDL_FColor{ .r = 27.0 / 255.0, .g = 34.0 / 255.0, .b = 48.0 / 255.0, .a = @as(f32, @floatFromInt(alpha)) / 255.0 };
-
-            var seg: usize = 0;
-            while (seg < backdrop_segments) : (seg += 1) {
-                const angle1 = @as(f32, @floatFromInt(seg)) * 2.0 * std.math.pi / @as(f32, @floatFromInt(backdrop_segments));
-                const angle2 = @as(f32, @floatFromInt(seg + 1)) * 2.0 * std.math.pi / @as(f32, @floatFromInt(backdrop_segments));
-
-                const x1 = center_x_f + layer_radius * std.math.cos(angle1);
-                const y1 = center_y_f + layer_radius * std.math.sin(angle1);
-                const x2 = center_x_f + layer_radius * std.math.cos(angle2);
-                const y2 = center_y_f + layer_radius * std.math.sin(angle2);
-
-                const verts = [_]c.SDL_Vertex{
-                    .{ .position = .{ .x = center_x_f, .y = center_y_f }, .color = base_color },
-                    .{ .position = .{ .x = x1, .y = y1 }, .color = base_color },
-                    .{ .position = .{ .x = x2, .y = y2 }, .color = base_color },
-                };
-                const indices = [_]c_int{ 0, 1, 2 };
-                _ = c.SDL_RenderGeometry(renderer, null, &verts, verts.len, &indices, indices.len);
-            }
-        }
-
+        const backdrop = radius + dpi.scale(10, host.ui_scale);
+        material.panel(renderer, .{ .x = center_x - backdrop, .y = center_y - backdrop, .w = 2 * backdrop, .h = 2 * backdrop }, backdrop, material.alpha(host.theme.selection, 244), host.ui_scale, 1);
         const esc_text = "Esc";
-        const text_color = c.SDL_Color{ .r = 205, .g = 214, .b = 224, .a = 255 };
+        const text_color = host.theme.foreground;
 
         const text_width = self.font.cell_width * @as(c_int, @intCast(esc_text.len));
         const text_height = self.font.cell_height;
@@ -222,7 +191,7 @@ pub const EscapeHoldComponent = struct {
         var flash_brightness: f32 = 1.0;
         var flash_scale: f32 = 1.0;
 
-        if (all_complete and self.gesture.active) {
+        if (self.animations_enabled and all_complete and self.gesture.active) {
             const elapsed_since_complete = host.now_ms - (self.gesture.start_ms + esc_hold_total_ms);
             if (elapsed_since_complete >= 0) {
                 const flash_duration_ms: i64 = 200;
@@ -263,14 +232,12 @@ pub const EscapeHoldComponent = struct {
 
             // Per-segment pop animation when it lights up
             var segment_scale: f32 = 1.0;
-            if (is_completed and !all_complete) {
+            if (self.animations_enabled and is_completed and !all_complete) {
                 // Calculate how long ago this segment completed
                 const segment_complete_time = @as(i64, @intCast(arc + 1)) * esc_arc_segment_ms;
                 const time_since_segment_complete = display_elapsed - segment_complete_time;
                 if (time_since_segment_complete >= 0 and time_since_segment_complete < pop_duration_ms) {
-                    const pop_progress = @as(f32, @floatFromInt(time_since_segment_complete)) / pop_duration_ms_f;
-                    // Ease out: starts big, settles to normal
-                    const pop_amount = 0.2 * (1.0 - pop_progress * pop_progress);
+                    const pop_amount = 0.2 * (1.0 - easing.progress(time_since_segment_complete, pop_duration_ms));
                     segment_scale = 1.0 + pop_amount;
                 }
             }

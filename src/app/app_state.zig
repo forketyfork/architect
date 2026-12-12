@@ -2,7 +2,7 @@ const std = @import("std");
 const geom = @import("../geom.zig");
 const easing = @import("../anim/easing.zig");
 
-pub const animation_duration_ms: i64 = 300;
+pub const animation_duration_ms = easing.layout_ms;
 
 pub const SessionStatus = enum {
     idle,
@@ -47,12 +47,8 @@ pub const AnimationState = struct {
     start_rect: Rect,
     target_rect: Rect,
 
-    pub fn easeInOutCubic(t: f32) f32 {
-        return easing.easeInOutCubic(t);
-    }
-
     pub fn interpolateRect(start: Rect, target: Rect, progress: f32) Rect {
-        const eased = easeInOutCubic(progress);
+        const eased = easing.spring(progress);
         return Rect{
             .x = start.x + @as(c_int, @intFromFloat(@as(f32, @floatFromInt(target.x - start.x)) * eased)),
             .y = start.y + @as(c_int, @intFromFloat(@as(f32, @floatFromInt(target.y - start.y)) * eased)),
@@ -72,14 +68,6 @@ pub const AnimationState = struct {
         return elapsed >= animation_duration_ms;
     }
 };
-
-test "AnimationState.easeInOutCubic" {
-    try std.testing.expectEqual(@as(f32, 0.0), AnimationState.easeInOutCubic(0.0));
-    try std.testing.expectEqual(@as(f32, 1.0), AnimationState.easeInOutCubic(1.0));
-
-    const mid = AnimationState.easeInOutCubic(0.5);
-    try std.testing.expect(mid > 0.4 and mid < 0.6);
-}
 
 test "sessionVisibleInMode gates background sessions per view mode" {
     try std.testing.expect(sessionVisibleInMode(.Grid, 3, 0, 0));

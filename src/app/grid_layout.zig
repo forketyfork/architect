@@ -56,7 +56,7 @@ pub const GridLayout = struct {
     is_resizing: bool,
     allocator: std.mem.Allocator,
 
-    pub const animation_duration_ms: i64 = 300;
+    pub const animation_duration_ms = easing.layout_ms;
 
     pub fn init(allocator: std.mem.Allocator) !GridLayout {
         return .{
@@ -234,7 +234,7 @@ pub const GridLayout = struct {
             if (anim.session_idx == session_idx) {
                 const elapsed = now - anim.start_time;
                 const progress = @min(1.0, @as(f32, @floatFromInt(elapsed)) / @as(f32, animation_duration_ms));
-                const eased = easing.easeInOutCubic(progress);
+                const eased = easing.spring(progress);
                 return interpolateRect(anim.start_rect, anim.target_rect, eased);
             }
         }

@@ -14,6 +14,7 @@ const types = @import("../types.zig");
 pub const GlyphBadge = struct {
     text: [:0]const u8,
     emoji_aware: bool = false,
+    fit_width: bool = false,
     texture: ?*c.SDL_Texture = null,
     w: f32 = 0,
     h: f32 = 0,
@@ -93,13 +94,40 @@ pub const GlyphBadge = struct {
         }
 
         const texture = self.texture orelse return;
-        const text_x = rect.x + @divFloor(rect.w - @as(c_int, @intFromFloat(self.w)), 2);
-        const text_y = rect.y + @divFloor(rect.h - @as(c_int, @intFromFloat(self.h)), 2);
+        const natural = GlyphSize{ .width = self.w, .height = self.h };
+        const size = if (self.fit_width) fitGlyphSize(rect.w, ui_scale, natural) else natural;
+        const text_x = rect.x + @divFloor(rect.w - @as(c_int, @intFromFloat(size.width)), 2);
+        const text_y = rect.y + @divFloor(rect.h - @as(c_int, @intFromFloat(size.height)), 2);
         _ = c.SDL_RenderTexture(renderer, texture, null, &c.SDL_FRect{
             .x = @floatFromInt(text_x),
             .y = @floatFromInt(text_y),
-            .w = self.w,
-            .h = self.h,
+            .w = size.width,
+            .h = size.height,
         });
     }
 };
+
+const glyph_horizontal_padding: c_int = 8;
+const GlyphSize = struct {
+    width: f32,
+    height: f32,
+};
+
+fn fitGlyphSize(rect_width: c_int, ui_scale: f32, size: GlyphSize) GlyphSize {
+    const max_width: c_int = @max(1, rect_width - dpi.scale(glyph_horizontal_padding, ui_scale));
+    const max_width_f: f32 = @floatFromInt(max_width);
+    if (size.width <= max_width_f) return size;
+
+    const scale = max_width_f / size.width;
+    return .{ .width = max_width_f, .height = size.height * scale };
+}
+
+test "PR id glyph scales to fit the pill" {
+    const fitted = fitGlyphSize(40, 1, .{ .width = 50, .height = 25 });
+    try std.testing.expectEqual(@as(f32, 32), fitted.width);
+    try std.testing.expectEqual(@as(f32, 16), fitted.height);
+
+    const short = fitGlyphSize(40, 1, .{ .width = 24, .height = 12 });
+    try std.testing.expectEqual(@as(f32, 24), short.width);
+    try std.testing.expectEqual(@as(f32, 12), short.height);
+}

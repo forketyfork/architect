@@ -234,3 +234,18 @@ test "small windows use their dimensions as the visibility margin" {
     try std.testing.expect(windowPositionIsUsable(.{ .x = 0, .y = 0 }, 16, 16, bounds));
     try std.testing.expect(windowPositionIsUsable(.{ .x = 1904, .y = 1064 }, 16, 16, bounds));
 }
+
+/// Query AppKit after SDL has initialized the application on the main thread.
+pub fn reduceMotion() error{WorkspaceUnavailable}!bool {
+    if (!is_macos) return false;
+    const objc = struct {
+        extern fn objc_getClass(name: [*:0]const u8) ?*anyopaque;
+        extern fn sel_registerName(name: [*:0]const u8) ?*anyopaque;
+        extern fn objc_msgSend() void;
+    };
+    const Id = ?*anyopaque;
+    const shared: *const fn (Id, Id) callconv(.c) Id = @ptrCast(&objc.objc_msgSend);
+    const read: *const fn (Id, Id) callconv(.c) bool = @ptrCast(&objc.objc_msgSend);
+    const workspace = shared(objc.objc_getClass("NSWorkspace"), objc.sel_registerName("sharedWorkspace")) orelse return error.WorkspaceUnavailable;
+    return read(workspace, objc.sel_registerName("accessibilityDisplayShouldReduceMotion"));
+}

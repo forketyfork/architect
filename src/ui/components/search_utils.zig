@@ -1,7 +1,7 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const dpi = @import("../../dpi.zig");
 const font_cache_mod = @import("../../font_cache.zig");
@@ -14,10 +14,6 @@ const log = std.log.scoped(.search_utils);
 
 /// Unscaled caret width, matching the worktree name field.
 const caret_width: c_int = 2;
-
-/// Alpha the search bar fills itself with; the overflow fade ramps to it so the
-/// text dissolves into the bar rather than into a differently-shaded strip.
-const search_bar_fill_alpha: u8 = 230;
 
 pub const SearchMatch = struct {
     line_index: usize,
@@ -91,7 +87,58 @@ pub fn rebuildMatches(
     }
 }
 
+/// Each search field owns its text. Destroying a queued texture on every
+/// caret blink forces a synchronous flush on Metal.
+pub const SearchTextures = struct {
+    generation: u64 = 0,
+    size: c_int = 0,
+    prefix: ?TextTex = null,
+    count: ?TextTex = null,
+    current: ?usize = null,
+    total: usize = 0,
+    query: ?TextTex = null,
+    text: []const u8 = "",
+
+    pub fn deinit(self: *SearchTextures, allocator: std.mem.Allocator) void {
+        if (self.prefix) |tex| c.SDL_DestroyTexture(tex.tex);
+        if (self.count) |tex| c.SDL_DestroyTexture(tex.tex);
+        if (self.query) |tex| c.SDL_DestroyTexture(tex.tex);
+        allocator.free(self.text);
+        self.* = .{};
+    }
+
+    fn update(self: *SearchTextures, allocator: std.mem.Allocator, renderer: *c.SDL_Renderer, host: *const types.UiHost, cache: *FontCache, text: []const u8, total: usize, current: ?usize) !void {
+        const size = dpi.scale(14, host.ui_scale);
+        if (self.generation != cache.generation or self.size != size) {
+            self.deinit(allocator);
+            self.generation = cache.generation;
+            self.size = size;
+        }
+        const fonts = try cache.get(size);
+        if (self.prefix == null) self.prefix = try makeTextTexture(allocator, renderer, fonts.regular, "Search  ", host.theme.foreground);
+        if (self.count == null or self.current != current or self.total != total) {
+            var buf: [48]u8 = undefined;
+            const count_text = try std.fmt.bufPrint(&buf, "{d}/{d}", .{ if (total == 0) 0 else (current orelse 0) + 1, total });
+            const next = try makeTextTexture(allocator, renderer, fonts.regular, count_text, host.theme.accent);
+            if (self.count) |old| c.SDL_DestroyTexture(old.tex);
+            self.count = next;
+            self.total = total;
+            self.current = current;
+        }
+        if (!std.mem.eql(u8, self.text, text)) {
+            const owned = try allocator.dupe(u8, text);
+            errdefer allocator.free(owned);
+            const next = if (text.len == 0) null else try makeTextTextureEmoji(allocator, renderer, .{ .text = fonts.regular, .emoji = fonts.emoji }, text, host.theme.foreground);
+            if (self.query) |old| c.SDL_DestroyTexture(old.tex);
+            allocator.free(self.text);
+            self.query = next;
+            self.text = owned;
+        }
+    }
+};
+
 pub fn renderSearchBar(
+    textures: *SearchTextures,
     allocator: std.mem.Allocator,
     renderer: *c.SDL_Renderer,
     host: *const types.UiHost,
@@ -101,30 +148,12 @@ pub fn renderSearchBar(
     matches_count: usize,
     selected_match: ?usize,
 ) !void {
-    const search_radius = dpi.scale(6, host.ui_scale);
-    _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-    _ = c.SDL_SetRenderDrawColor(renderer, host.theme.selection.r, host.theme.selection.g, host.theme.selection.b, search_bar_fill_alpha);
-    primitives.fillRoundedRect(renderer, rect, search_radius);
-
-    _ = c.SDL_SetRenderDrawColor(renderer, host.theme.accent.r, host.theme.accent.g, host.theme.accent.b, 220);
-    primitives.drawRoundedBorder(renderer, rect, search_radius);
-
-    const fonts = try font_cache.get(dpi.scale(14, host.ui_scale));
-    const pad = dpi.scale(8, host.ui_scale);
-    const query = input.text();
-    var count_buf: [32]u8 = undefined;
-    const count_text = if (matches_count == 0)
-        "0/0"
-    else blk: {
-        const selected = (selected_match orelse 0) + 1;
-        break :blk try std.fmt.bufPrint(&count_buf, "{d}/{d}", .{ selected, matches_count });
-    };
-
-    const count_tex = try makeTextTexture(allocator, renderer, fonts.regular, count_text, host.theme.accent);
-    defer c.SDL_DestroyTexture(count_tex.tex);
-
-    const prefix_tex = try makeTextTexture(allocator, renderer, fonts.regular, "Search: ", host.theme.foreground);
-    defer c.SDL_DestroyTexture(prefix_tex.tex);
+    const search_radius = dpi.scale(material.Radius.field, host.ui_scale);
+    material.well(renderer, rect, search_radius, host.theme.background, material.alpha(host.theme.accent, 215), 1);
+    try textures.update(allocator, renderer, host, font_cache, input.text(), matches_count, selected_match);
+    const prefix_tex = textures.prefix orelse return error.MissingSearchPrefix;
+    const count_tex = textures.count orelse return error.MissingMatchCount;
+    const pad = dpi.scale(10, host.ui_scale);
     const prefix_x = rect.x + pad;
     const text_y = rect.y + @divFloor(rect.h - prefix_tex.h, 2);
     _ = c.SDL_RenderTexture(renderer, prefix_tex.tex, null, &c.SDL_FRect{
@@ -144,15 +173,8 @@ pub fn renderSearchBar(
     };
 
     var query_end = query_region.x;
-    if (query.len > 0 and query_region.w > 0) {
-        const query_tex = try makeTextTextureEmoji(
-            allocator,
-            renderer,
-            .{ .text = fonts.regular, .emoji = fonts.emoji },
-            query,
-            host.theme.foreground,
-        );
-        defer c.SDL_DestroyTexture(query_tex.tex);
+    if (textures.query != null and query_region.w > 0) {
+        const query_tex = textures.query.?;
 
         // Behind the glyphs, so the highlight never hides the text.
         if (input.select_all) {
@@ -167,8 +189,8 @@ pub fn renderSearchBar(
         }
 
         query_end = text_render.drawClippedTail(renderer, query_tex, query_region, .{
-            .color = host.theme.selection,
-            .alpha = search_bar_fill_alpha,
+            .color = host.theme.background,
+            .alpha = 255,
             .width = dpi.scale(20, host.ui_scale),
         });
     }

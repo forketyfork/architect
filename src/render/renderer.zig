@@ -1,3 +1,4 @@
+const material = @import("../gfx/material.zig");
 const std = @import("std");
 const c = @import("../c.zig");
 const colors = @import("../colors.zig");
@@ -11,7 +12,6 @@ const FontVariant = font_mod.Variant;
 const session_state = @import("../session/state.zig");
 const metrics_mod = @import("../metrics.zig");
 const view_state = @import("../ui/session_view_state.zig");
-const primitives = @import("../gfx/primitives.zig");
 const dpi = @import("../dpi.zig");
 const box_drawing = @import("../gfx/box_drawing.zig");
 const session_interaction = @import("../ui/components/session_interaction.zig");
@@ -331,7 +331,7 @@ pub fn render(
 
                     const entry = render_cache.entry(i);
                     const session_dims = sessionTermDims(session, term_cols, term_rows);
-                    try renderSessionCached(renderer, session, view, entry, cell_rect, grid_scale, i == anim_state.focused_session, true, true, currentWaveEffect(view, current_time), font, session_dims.cols, session_dims.rows, current_time, true, theme, ui_scale, show_onboarding, onboarding_displayed);
+                    try renderSessionCached(renderer, session, view, entry, cell_rect, grid_scale, i == anim_state.focused_session, true, currentWaveEffect(view, current_time), font, session_dims.cols, session_dims.rows, current_time, true, theme, ui_scale, show_onboarding, onboarding_displayed);
                 }
             }
         },
@@ -341,12 +341,12 @@ pub fn render(
             const entry = render_cache.entry(anim_state.focused_session);
             const focused_session = sessions[anim_state.focused_session];
             const focused_dims = sessionTermDims(focused_session, term_cols, term_rows);
-            try renderSessionCached(renderer, focused_session, &views[anim_state.focused_session], entry, full_rect, 1.0, true, false, true, null, font, focused_dims.cols, focused_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
+            try renderSessionCached(renderer, focused_session, &views[anim_state.focused_session], entry, full_rect, 1.0, true, true, null, font, focused_dims.cols, focused_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
         },
         .PanningLeft, .PanningRight => {
             const elapsed = current_time - anim_state.start_time;
             const progress = @min(1.0, @as(f32, @floatFromInt(elapsed)) / @as(f32, app_state.animation_duration_ms));
-            const eased = easing.easeInOutCubic(progress);
+            const eased = easing.spring(progress);
 
             const offset = @as(c_int, @intFromFloat(@as(f32, @floatFromInt(window_width)) * eased));
             const pan_offset = if (anim_state.mode == .PanningLeft) -offset else offset;
@@ -355,7 +355,7 @@ pub fn render(
             const prev_entry = render_cache.entry(anim_state.previous_session);
             const prev_session = sessions[anim_state.previous_session];
             const prev_dims = sessionTermDims(prev_session, term_cols, term_rows);
-            try renderSession(renderer, prev_session, &views[anim_state.previous_session], prev_entry, prev_rect, 1.0, false, false, font, prev_dims.cols, prev_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
+            try renderSession(renderer, prev_session, &views[anim_state.previous_session], prev_entry, prev_rect, 1.0, false, font, prev_dims.cols, prev_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
 
             const new_offset = if (anim_state.mode == .PanningLeft)
                 window_width - offset
@@ -365,12 +365,12 @@ pub fn render(
             const new_entry = render_cache.entry(anim_state.focused_session);
             const new_session = sessions[anim_state.focused_session];
             const new_dims = sessionTermDims(new_session, term_cols, term_rows);
-            try renderSession(renderer, new_session, &views[anim_state.focused_session], new_entry, new_rect, 1.0, true, false, font, new_dims.cols, new_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
+            try renderSession(renderer, new_session, &views[anim_state.focused_session], new_entry, new_rect, 1.0, true, font, new_dims.cols, new_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
         },
         .PanningUp, .PanningDown => {
             const elapsed = current_time - anim_state.start_time;
             const progress = @min(1.0, @as(f32, @floatFromInt(elapsed)) / @as(f32, app_state.animation_duration_ms));
-            const eased = easing.easeInOutCubic(progress);
+            const eased = easing.spring(progress);
 
             const offset = @as(c_int, @intFromFloat(@as(f32, @floatFromInt(window_height)) * eased));
             const pan_offset = if (anim_state.mode == .PanningUp) -offset else offset;
@@ -379,7 +379,7 @@ pub fn render(
             const prev_entry = render_cache.entry(anim_state.previous_session);
             const prev_session = sessions[anim_state.previous_session];
             const prev_dims = sessionTermDims(prev_session, term_cols, term_rows);
-            try renderSession(renderer, prev_session, &views[anim_state.previous_session], prev_entry, prev_rect, 1.0, false, false, font, prev_dims.cols, prev_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
+            try renderSession(renderer, prev_session, &views[anim_state.previous_session], prev_entry, prev_rect, 1.0, false, font, prev_dims.cols, prev_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
 
             const new_offset = if (anim_state.mode == .PanningUp)
                 window_height - offset
@@ -389,13 +389,13 @@ pub fn render(
             const new_entry = render_cache.entry(anim_state.focused_session);
             const new_session = sessions[anim_state.focused_session];
             const new_dims = sessionTermDims(new_session, term_cols, term_rows);
-            try renderSession(renderer, new_session, &views[anim_state.focused_session], new_entry, new_rect, 1.0, true, false, font, new_dims.cols, new_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
+            try renderSession(renderer, new_session, &views[anim_state.focused_session], new_entry, new_rect, 1.0, true, font, new_dims.cols, new_dims.rows, current_time, false, theme, ui_scale, show_onboarding, onboarding_displayed);
         },
         .Expanding, .Collapsing => {
             const animating_rect = anim_state.getCurrentRect(current_time);
             const elapsed = current_time - anim_state.start_time;
             const progress = @min(1.0, @as(f32, @floatFromInt(elapsed)) / @as(f32, app_state.animation_duration_ms));
-            const eased = easing.easeInOutCubic(progress);
+            const eased = easing.spring(progress);
             const anim_scale = if (anim_state.mode == .Expanding)
                 grid_scale + (1.0 - grid_scale) * eased
             else
@@ -418,15 +418,14 @@ pub fn render(
 
                     const entry = render_cache.entry(i);
                     const session_dims = sessionTermDims(session, term_cols, term_rows);
-                    try renderSessionCached(renderer, session, &views[i], entry, cell_rect, grid_scale, false, true, true, currentWaveEffect(&views[i], current_time), font, session_dims.cols, session_dims.rows, current_time, true, theme, ui_scale, show_onboarding, onboarding_displayed);
+                    try renderSessionCached(renderer, session, &views[i], entry, cell_rect, grid_scale, false, true, currentWaveEffect(&views[i], current_time), font, session_dims.cols, session_dims.rows, current_time, true, theme, ui_scale, show_onboarding, onboarding_displayed);
                 }
             }
 
-            const apply_effects = anim_scale < 0.999;
             const entry = render_cache.entry(anim_state.focused_session);
             const focused_session = sessions[anim_state.focused_session];
             const focused_dims = sessionTermDims(focused_session, term_cols, term_rows);
-            try renderSession(renderer, focused_session, &views[anim_state.focused_session], entry, animating_rect, anim_scale, true, apply_effects, font, focused_dims.cols, focused_dims.rows, current_time, true, theme, ui_scale, show_onboarding, onboarding_displayed);
+            try renderSession(renderer, focused_session, &views[anim_state.focused_session], entry, animating_rect, anim_scale, true, font, focused_dims.cols, focused_dims.rows, current_time, true, theme, ui_scale, show_onboarding, onboarding_displayed);
         },
         .GridResizing => {
             // Render session contents first so borders draw on top.
@@ -460,7 +459,7 @@ pub fn render(
 
                 const entry = render_cache.entry(i);
                 const session_dims = sessionTermDims(session, term_cols, term_rows);
-                try renderSessionCached(renderer, session, &views[i], entry, cell_rect, grid_scale, i == anim_state.focused_session, true, false, currentWaveEffect(&views[i], current_time), font, session_dims.cols, session_dims.rows, current_time, true, theme, ui_scale, show_onboarding, onboarding_displayed);
+                try renderSessionCached(renderer, session, &views[i], entry, cell_rect, grid_scale, i == anim_state.focused_session, false, currentWaveEffect(&views[i], current_time), font, session_dims.cols, session_dims.rows, current_time, true, theme, ui_scale, show_onboarding, onboarding_displayed);
             }
 
             // Render borders and overlays on top of the animated content.
@@ -489,7 +488,7 @@ pub fn render(
                     };
                 };
 
-                renderSessionOverlays(renderer, session, &views[i], cell_rect, i == anim_state.focused_session, true, current_time, true, theme, ui_scale);
+                renderSessionOverlays(renderer, session, &views[i], cell_rect, i == anim_state.focused_session, current_time, true, theme, ui_scale);
             }
         },
     }
@@ -503,7 +502,6 @@ fn renderSession(
     rect: Rect,
     scale: f32,
     is_focused: bool,
-    apply_effects: bool,
     font: *font_mod.Font,
     term_cols: u16,
     term_rows: u16,
@@ -515,7 +513,7 @@ fn renderSession(
     onboarding_displayed: *bool,
 ) RenderError!void {
     try renderSessionContent(renderer, session, view, rect, scale, is_focused, font, term_cols, term_rows, current_time_ms, is_grid_view, theme, ui_scale, show_onboarding, onboarding_displayed, .all);
-    renderSessionOverlays(renderer, session, view, rect, is_focused, apply_effects, current_time_ms, is_grid_view, theme, ui_scale);
+    renderSessionOverlays(renderer, session, view, rect, is_focused, current_time_ms, is_grid_view, theme, ui_scale);
     cache_entry.presented_epoch = session.render_epoch;
 }
 
@@ -1031,23 +1029,12 @@ pub fn renderFocusBorder(
     has_attention: bool,
     theme: *const colors.Theme,
     ui_scale: f32,
-    draw_fill: bool,
 ) void {
-    const focus_blue = theme.palette[12];
+    const focus_blue = theme.accent;
     const border_thickness: c_int = dpi.scale(attention_thickness, ui_scale);
     const focus_rect = focusBorderRect(rect, has_attention, border_thickness) orelse return;
 
-    _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-    if (draw_fill and !has_attention) {
-        _ = c.SDL_SetRenderDrawColor(renderer, focus_blue.r, focus_blue.g, focus_blue.b, 38);
-        _ = c.SDL_RenderFillRect(renderer, &c.SDL_FRect{
-            .x = @floatFromInt(focus_rect.x),
-            .y = @floatFromInt(focus_rect.y),
-            .w = @floatFromInt(focus_rect.w),
-            .h = @floatFromInt(focus_rect.h),
-        });
-    }
-    primitives.drawThickBorder(renderer, focus_rect, border_thickness, dpi.scale(6, ui_scale), focus_blue);
+    material.tile(renderer, focus_rect, border_thickness, ui_scale, focus_blue, true);
 }
 
 test "focused border is inset only for attention tiles" {
@@ -1067,7 +1054,6 @@ fn renderSessionOverlays(
     view: *SessionViewState,
     rect: Rect,
     is_focused: bool,
-    apply_effects: bool,
     current_time_ms: i64,
     is_grid_view: bool,
     theme: *const colors.Theme,
@@ -1076,19 +1062,15 @@ fn renderSessionOverlays(
     const has_attention = is_grid_view and view.attention;
     const border_thickness: c_int = dpi.scale(attention_thickness, ui_scale);
 
-    if (apply_effects) {
-        applyTvOverlay(renderer, rect, is_focused, theme);
-    }
-
-    const border_radius = dpi.scale(6, ui_scale);
+    const border_radius = dpi.scale(material.Radius.tile, ui_scale);
 
     if (is_grid_view) {
         if (!is_focused) {
             const base_border = theme.selection;
-            primitives.drawThickBorder(renderer, rect, border_thickness, border_radius, base_border);
+            material.tile(renderer, rect, border_thickness, ui_scale, base_border, false);
         }
 
-        if (is_focused) renderFocusBorder(renderer, rect, has_attention, theme, ui_scale, true);
+        if (is_focused) renderFocusBorder(renderer, rect, has_attention, theme, ui_scale);
     }
 
     if (has_attention) {
@@ -1102,6 +1084,7 @@ fn renderSessionOverlays(
         };
         const color = switch (view.status) {
             .awaiting_approval => blk: {
+                if (view.wave_start_time == 0) break :blk material.alpha(yellow, 230);
                 const phase_ms: f32 = @floatFromInt(@mod(current_time_ms, @as(i64, 1000)));
                 const pulse = 0.5 + 0.5 * std.math.sin(phase_ms / 1000.0 * 2.0 * std.math.pi);
                 const base_alpha: u8 = @intFromFloat(170 + 70 * pulse);
@@ -1112,7 +1095,7 @@ fn renderSessionOverlays(
             },
             else => c.SDL_Color{ .r = yellow.r, .g = yellow.g, .b = yellow.b, .a = 230 },
         };
-        primitives.drawThickBorder(renderer, rect, border_thickness, border_radius, color);
+        material.rim(renderer, rect, border_radius, border_thickness, material.mix(color, theme.foreground, 0.18), color, 1);
 
         const tint_color = switch (view.status) {
             .awaiting_approval => c.SDL_Color{ .r = yellow.r, .g = yellow.g, .b = yellow.b, .a = 55 },
@@ -1398,7 +1381,6 @@ fn refreshSessionCacheTexture(
     rect: Rect,
     scale: f32,
     is_focused: bool,
-    apply_effects: bool,
     font: *font_mod.Font,
     term_cols: u16,
     term_rows: u16,
@@ -1440,7 +1422,7 @@ fn refreshSessionCacheTexture(
             _ = c.SDL_RenderClear(renderer);
             try renderSessionContent(renderer, session, view, local_rect, scale, is_focused, font, term_cols, term_rows, current_time_ms, is_grid_view, theme, ui_scale, show_onboarding, onboarding_displayed, .all);
             if (cache_overlays) {
-                renderSessionOverlays(renderer, session, view, local_rect, is_focused, apply_effects, current_time_ms, is_grid_view, theme, ui_scale);
+                renderSessionOverlays(renderer, session, view, local_rect, is_focused, current_time_ms, is_grid_view, theme, ui_scale);
             }
             session.clearRenderDirty();
             metrics_mod.increment(.cache_full_refreshes);
@@ -1475,7 +1457,6 @@ fn renderSessionCached(
     rect: Rect,
     scale: f32,
     is_focused: bool,
-    apply_effects: bool,
     render_overlays: bool,
     wave_effect: ?WaveEffect,
     font: *font_mod.Font,
@@ -1502,7 +1483,7 @@ fn renderSessionCached(
         if (cache_entry.texture) |tex| {
             const sync_holding = synchronizedOutputHoldsCache(session, cache_entry, composition);
             if (!sync_holding and cacheNeedsRefresh(cache_entry, session.render_epoch, composition, render_mode)) {
-                try refreshSessionCacheTexture(renderer, session, view, cache_entry, rect, scale, is_focused, apply_effects, font, term_cols, term_rows, current_time_ms, cache_overlays, composition, is_grid_view, theme, ui_scale, show_onboarding, onboarding_displayed);
+                try refreshSessionCacheTexture(renderer, session, view, cache_entry, rect, scale, is_focused, font, term_cols, term_rows, current_time_ms, cache_overlays, composition, is_grid_view, theme, ui_scale, show_onboarding, onboarding_displayed);
             }
 
             if (wave_effect) |wave| {
@@ -1512,7 +1493,7 @@ fn renderSessionCached(
             }
 
             if (render_overlays and composition == .content_only) {
-                renderSessionOverlays(renderer, session, view, rect, is_focused, apply_effects, current_time_ms, is_grid_view, theme, ui_scale);
+                renderSessionOverlays(renderer, session, view, rect, is_focused, current_time_ms, is_grid_view, theme, ui_scale);
             }
             cache_entry.presented_epoch = session.render_epoch;
             return;
@@ -1520,7 +1501,7 @@ fn renderSessionCached(
     }
 
     if (render_overlays) {
-        try renderSession(renderer, session, view, cache_entry, rect, scale, is_focused, apply_effects, font, term_cols, term_rows, current_time_ms, is_grid_view, theme, ui_scale, show_onboarding, onboarding_displayed);
+        try renderSession(renderer, session, view, cache_entry, rect, scale, is_focused, font, term_cols, term_rows, current_time_ms, is_grid_view, theme, ui_scale, show_onboarding, onboarding_displayed);
         return;
     }
 
@@ -1589,27 +1570,6 @@ fn renderWaveStrips(
         };
         _ = c.SDL_RenderTexture(renderer, tex, &src_rect, &dst_rect);
     }
-}
-
-fn applyTvOverlay(renderer: *c.SDL_Renderer, rect: Rect, is_focused: bool, theme: *const colors.Theme) void {
-    _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-
-    const radius: c_int = 12;
-
-    const bg = theme.background;
-    _ = c.SDL_SetRenderDrawColor(renderer, bg.r, bg.g, bg.b, 60);
-    primitives.fillRoundedRect(renderer, rect, radius);
-
-    const border_color = if (is_focused) blk: {
-        const acc = theme.accent;
-        break :blk c.SDL_Color{ .r = acc.r, .g = acc.g, .b = acc.b, .a = 190 };
-    } else blk: {
-        const sel = theme.selection;
-        break :blk c.SDL_Color{ .r = sel.r, .g = sel.g, .b = sel.b, .a = 170 };
-    };
-
-    _ = c.SDL_SetRenderDrawColor(renderer, border_color.r, border_color.g, border_color.b, border_color.a);
-    primitives.drawRoundedBorder(renderer, rect, radius);
 }
 
 fn getCellColor(

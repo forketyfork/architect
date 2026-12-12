@@ -1,11 +1,41 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const dpi = @import("../../dpi.zig");
 const colors = @import("../../colors.zig");
 
 const log = std.log.scoped(.ui_button);
+
+pub const State = enum { normal, hovered, pressed };
+
+pub const DialogPointer = struct {
+    const Target = enum { cancel, confirm };
+    hovered: ?Target = null,
+    pressed: ?Target = null,
+
+    pub fn state(self: DialogPointer, target: Target) State {
+        if (self.hovered != target) return .normal;
+        return if (self.pressed == target) .pressed else .hovered;
+    }
+
+    /// A press can be cancelled by dragging off the button before release.
+    pub fn handle(self: *DialogPointer, event: *const c.SDL_Event, cancel: geom.Rect, confirm: geom.Rect) ?Target {
+        if (event.type == c.SDL_EVENT_WINDOW_FOCUS_LOST or event.type == c.SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+            self.* = .{};
+            return null;
+        }
+        const motion = event.type == c.SDL_EVENT_MOUSE_MOTION;
+        if (!motion and event.button.button != c.SDL_BUTTON_LEFT) return null;
+        const x: c_int = @intFromFloat(if (motion) event.motion.x else event.button.x);
+        const y: c_int = @intFromFloat(if (motion) event.motion.y else event.button.y);
+        self.hovered = if (geom.containsPoint(cancel, x, y)) .cancel else if (geom.containsPoint(confirm, x, y)) .confirm else null;
+        if (event.type == c.SDL_EVENT_MOUSE_BUTTON_DOWN) self.pressed = self.hovered;
+        if (event.type != c.SDL_EVENT_MOUSE_BUTTON_UP) return null;
+        defer self.pressed = null;
+        return if (self.pressed == self.hovered) self.pressed else null;
+    }
+};
 
 pub const ButtonVariant = enum {
     default,
@@ -65,7 +95,7 @@ pub fn renderButton(
     theme: *const @import("../../colors.zig").Theme,
     ui_scale: f32,
     texture: *ButtonTexture,
-    hovered: bool,
+    state: State,
 ) void {
     const rect_int = geom.Rect{
         .x = @intFromFloat(rect.x),
@@ -74,41 +104,12 @@ pub fn renderButton(
         .h = @intFromFloat(rect.h),
     };
 
-    const radius = dpi.scale(8, ui_scale);
-    const fill_radius = @max(1, radius - 1);
-
-    switch (variant) {
-        .default => {
-            const sel = theme.selection;
-            _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 255);
-            primitives.fillRoundedRect(renderer, rect_int, fill_radius);
-            const acc = theme.accent;
-            _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, 255);
-            primitives.drawRoundedBorder(renderer, rect_int, radius);
-        },
-        .primary => {
-            const acc = theme.accent;
-            _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, 255);
-            primitives.fillRoundedRect(renderer, rect_int, fill_radius);
-            const dark_blue = theme.palette[4];
-            _ = c.SDL_SetRenderDrawColor(renderer, dark_blue.r, dark_blue.g, dark_blue.b, 255);
-            primitives.drawRoundedBorder(renderer, rect_int, radius);
-        },
-        .danger => {
-            const red = theme.palette[1];
-            _ = c.SDL_SetRenderDrawColor(renderer, red.r, red.g, red.b, 255);
-            primitives.fillRoundedRect(renderer, rect_int, fill_radius);
-            const bright_red = theme.palette[9];
-            _ = c.SDL_SetRenderDrawColor(renderer, bright_red.r, bright_red.g, bright_red.b, 255);
-            primitives.drawRoundedBorder(renderer, rect_int, radius);
-        },
-    }
-
-    if (hovered) {
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        _ = c.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 25);
-        primitives.fillRoundedRect(renderer, rect_int, fill_radius);
-    }
+    const base = switch (variant) {
+        .default => material.mix(theme.selection, theme.foreground, 0.08),
+        .primary => theme.accent,
+        .danger => theme.palette[1],
+    };
+    drawSurface(renderer, rect_int, ui_scale, base, state);
 
     const text_color = labelColor(variant, theme);
     texture.ensure(renderer, font, label, text_color) catch |err| {
@@ -127,12 +128,39 @@ pub fn renderButton(
     });
 }
 
+pub fn drawSurface(renderer: *c.SDL_Renderer, rect: geom.Rect, scale: f32, base: c.SDL_Color, state: State) void {
+    const radius = dpi.scale(material.Radius.control, scale);
+    if (state == .pressed) {
+        material.well(renderer, material.inset(rect, 1), radius, base, material.mix(base, .{ .r = 0, .g = 0, .b = 0, .a = 255 }, 0.5), 1);
+    } else {
+        material.control(renderer, rect, radius, base, if (state == .hovered) 1 else 0, 1);
+    }
+}
+
 pub fn labelColor(variant: ButtonVariant, theme: *const colors.Theme) c.SDL_Color {
     return switch (variant) {
         .default => theme.foreground,
-        .primary => theme.background,
-        .danger => theme.foreground,
+        .primary => contrastLabel(theme.accent, theme),
+        .danger => contrastLabel(theme.palette[1], theme),
     };
+}
+
+pub fn contrastLabel(fill: c.SDL_Color, theme: *const colors.Theme) c.SDL_Color {
+    const level = luminance(fill);
+    const fg = luminance(theme.foreground);
+    const bg = luminance(theme.background);
+    const fg_ratio = (@max(level, fg) + 0.05) / (@min(level, fg) + 0.05);
+    const bg_ratio = (@max(level, bg) + 0.05) / (@min(level, bg) + 0.05);
+    return if (fg_ratio > bg_ratio) theme.foreground else theme.background;
+}
+
+fn luminance(color: c.SDL_Color) f32 {
+    return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+}
+
+fn linear(channel: u8) f32 {
+    const value = @as(f32, @floatFromInt(channel)) / 255;
+    return if (value <= 0.04045) value / 12.92 else std.math.pow(f32, (value + 0.055) / 1.055, 2.4);
 }
 
 const TextTex = struct {
@@ -171,7 +199,7 @@ fn colorsEqual(a: c.SDL_Color, b: c.SDL_Color) bool {
 
 test "button label colors contrast with their fills" {
     const palette_color = c.SDL_Color{ .r = 30, .g = 40, .b = 50, .a = 255 };
-    const theme = colors.Theme{
+    var theme = colors.Theme{
         .background = .{ .r = 1, .g = 2, .b = 3, .a = 255 },
         .foreground = .{ .r = 220, .g = 221, .b = 222, .a = 255 },
         .selection = .{ .r = 10, .g = 11, .b = 12, .a = 255 },
@@ -182,4 +210,37 @@ test "button label colors contrast with their fills" {
     try std.testing.expectEqual(theme.foreground, labelColor(.default, &theme));
     try std.testing.expectEqual(theme.background, labelColor(.primary, &theme));
     try std.testing.expectEqual(theme.foreground, labelColor(.danger, &theme));
+    theme.palette[1] = .{ .r = 255, .g = 108, .b = 118, .a = 255 };
+    try std.testing.expectEqual(theme.background, labelColor(.danger, &theme));
+    std.mem.swap(c.SDL_Color, &theme.foreground, &theme.background);
+    try std.testing.expectEqual(theme.foreground, labelColor(.danger, &theme));
+}
+
+test "dialog presses require a matching left release and reset on focus loss" {
+    var pointer = DialogPointer{};
+    const cancel = geom.Rect{ .x = 10, .y = 5, .w = 40, .h = 30 };
+    const confirm = geom.Rect{ .x = 60, .y = 5, .w = 40, .h = 30 };
+    var event = std.mem.zeroes(c.SDL_Event);
+    event.type = c.SDL_EVENT_MOUSE_BUTTON_DOWN;
+    event.button.button = c.SDL_BUTTON_LEFT;
+    event.button.x = 65;
+    event.button.y = 15;
+    try std.testing.expect(pointer.handle(&event, cancel, confirm) == null);
+    try std.testing.expectEqual(State.pressed, pointer.state(.confirm));
+    event.type = c.SDL_EVENT_MOUSE_BUTTON_UP;
+    event.button.x = 20;
+    try std.testing.expect(pointer.handle(&event, cancel, confirm) == null);
+    try std.testing.expectEqual(State.hovered, pointer.state(.cancel));
+    event.type = c.SDL_EVENT_MOUSE_BUTTON_DOWN;
+    _ = pointer.handle(&event, cancel, confirm);
+    event.type = c.SDL_EVENT_WINDOW_FOCUS_LOST;
+    _ = pointer.handle(&event, cancel, confirm);
+    event.type = c.SDL_EVENT_MOUSE_BUTTON_UP;
+    try std.testing.expect(pointer.handle(&event, cancel, confirm) == null);
+    event.button.x = 65;
+    event.type = c.SDL_EVENT_MOUSE_BUTTON_DOWN;
+    _ = pointer.handle(&event, cancel, confirm);
+    event.type = c.SDL_EVENT_MOUSE_BUTTON_UP;
+    try std.testing.expect(pointer.handle(&event, cancel, confirm) == .confirm);
+    try std.testing.expect(pointer.handle(&event, cancel, confirm) == null);
 }
