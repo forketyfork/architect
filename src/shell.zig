@@ -53,8 +53,10 @@ const architect_command_script =
     \\    architect notify <state|json>
     \\    architect notify   (reads stdin)
     \\    architect hook claude|codex|gemini
+    \\    architect integrate [claude|codex|all]
     \\"""
-++ "\n" ++ @embedFile("claude_mailbox.py") ++ "\n" ++
+++ "\n" ++ @embedFile("claude_mailbox.py") ++ "\n" ++ @embedFile("agent_integration.py") ++ "\n" ++
+    "ARCHITECT_SKILL = r'''" ++ @embedFile("architect_skill.md") ++ "'''\n" ++
     \\import datetime
     \\import shutil
     \\
@@ -151,6 +153,7 @@ const architect_command_script =
     \\        print("Usage: architect notify <state|json>", file=sys.stderr)
     \\        print("       architect notify  (reads stdin)", file=sys.stderr)
     \\        print("       architect hook claude|codex|gemini", file=sys.stderr)
+    \\        print("       architect integrate [claude|codex|all] [--mcp-path PATH]", file=sys.stderr)
     \\        print("       architect story|review <filename>", file=sys.stderr)
     \\
     \\def timestamp_suffix() -> str:
@@ -466,6 +469,8 @@ const architect_command_script =
     \\            return 0
     \\        notify_architect(state)
     \\        return 0
+    \\    if cmd == "integrate":
+    \\        return run_integrate(sys.argv[2:], ARCHITECT_SKILL)
     \\    if cmd == "hook":
     \\        if len(sys.argv) < 3:
     \\            print_usage()
@@ -1319,4 +1324,64 @@ test "architect hook claude installs lifecycle hooks into unfiltered groups, onc
             return err;
         };
     }
+}
+
+test "architect integrate installs the embedded skill and registers the MCP server" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+    const io = testing.io;
+    env.initForTest();
+
+    const python = findExecutableInPath(io, "python3") orelse return error.SkipZigTest;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(home);
+
+    const script_path = try std.fs.path.join(allocator, &.{ home, "architect" });
+    defer allocator.free(script_path);
+    {
+        const script = try std.Io.Dir.createFileAbsolute(io, script_path, .{});
+        defer script.close(io);
+        try script.writeStreamingAll(io, architect_command_script);
+    }
+
+    // Stand-ins for the agent CLI and the MCP helper; the script only needs
+    // them to exit successfully and to be found on PATH.
+    const bin_dir = try std.fs.path.join(allocator, &.{ home, "bin" });
+    defer allocator.free(bin_dir);
+    try std.Io.Dir.createDirAbsolute(io, bin_dir, .default_dir);
+    for ([_][]const u8{ "claude", "architect-mcp" }) |name| {
+        const path = try std.fs.path.join(allocator, &.{ bin_dir, name });
+        defer allocator.free(path);
+        const file = try std.Io.Dir.createFileAbsolute(io, path, .{});
+        defer file.close(io);
+        try file.writeStreamingAll(io, "#!/bin/sh\nexit 0\n");
+        try file.setPermissions(io, .fromMode(0o755));
+    }
+    const path_value = try allocator.print("{s}:/usr/bin:/bin", .{bin_dir});
+    defer allocator.free(path_value);
+
+    var environ_map = std.process.Environ.Map.init(allocator);
+    defer environ_map.deinit();
+    try environ_map.put("HOME", home);
+    try environ_map.put("PATH", path_value);
+
+    const result = try proc.run(allocator, io, .{
+        .argv = &.{ python, script_path, "integrate", "claude" },
+        .environ_map = &environ_map,
+    });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    testing.expectEqual(proc.Term{ .exited = 0 }, result.term) catch |err| {
+        std.debug.print("integrate failed: {s}{s}\n", .{ result.stdout, result.stderr });
+        return err;
+    };
+
+    const skill_path = try std.fs.path.join(allocator, &.{ home, ".claude", "skills", "architect", "SKILL.md" });
+    defer allocator.free(skill_path);
+    const installed = try std.Io.Dir.cwd().readFileAlloc(io, skill_path, allocator, .limited(64 * 1024));
+    defer allocator.free(installed);
+    try testing.expectEqualStrings(@embedFile("architect_skill.md"), installed);
 }

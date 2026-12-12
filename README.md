@@ -133,11 +133,11 @@ architect hook claude
 architect hook codex
 architect hook gemini
 ```
-On first launch, Architect shows a faint in-terminal hint with the core shortcuts and the `architect hook` setup command. The hint is shown once and is not sent to the shell.
+On first launch, Architect shows a faint in-terminal hint with the core shortcuts and the `architect hook` and `architect integrate` setup commands. The hint is shown once and is not sent to the shell.
 
 ## MCP
 
-`architect-mcp` is a stdio MCP server for local clients and orchestrators. It forwards each tool call to the running Architect app and does not launch Architect by itself. Register it with your MCP client, for example `claude mcp add architect -- architect-mcp`.
+`architect-mcp` is a stdio MCP server for local clients and orchestrators. It forwards each tool call to the running Architect app and does not launch Architect by itself. From an Architect terminal, run `architect integrate` once to register it with Claude Code (user scope) and Codex and to install the skill that teaches agents inside Architect to use it; or register it yourself, for example `claude mcp add architect -- architect-mcp`.
 
 | Tool | What it does |
 | --- | --- |

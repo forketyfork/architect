@@ -37,6 +37,7 @@ const onboarding_hint_lines = [_][]const u8{
     "Cmd+N adds a terminal; Cmd+W closes one.",
     "Cmd+Enter toggles grid/full; hold Escape to interrupt agents.",
     "Hooks: architect hook claude | codex | gemini",
+    "Agent tools and skill: architect integrate",
 };
 
 pub const RenderError = font_mod.Font.RenderGlyphError;

@@ -10,7 +10,7 @@ const log = std.log.scoped(.mcp);
 const supported_protocol_versions = [_][]const u8{ "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
 const server_name = "architect-mcp";
 const server_version = "0.2.0";
-const server_instructions =
+const base_instructions =
     "Architect is a terminal multiplexer for coding agents. Its terminals (sessions) are tiles in a grid; one " ++
     "session has the keyboard focus and can fill the window (full view). Address a session with the instance_id " ++
     "and session_id returned by spawn_session or list_sessions. Typical flow: spawn_session, send_input to type " ++
@@ -18,6 +18,30 @@ const server_instructions =
     "agent's turn ends (needs the hooks installed by `architect hook`; without them, poll read_session), and " ++
     "terminate_session to close. get_state, focus_session, set_view_mode, show_overlay, and show_toast control " ++
     "what the user sees. The Architect app must already be running.";
+
+const inside_instructions =
+    " You are running inside Architect, in session {s} of instance {s}. To launch another agent in a " ++
+    "neighboring terminal, call spawn_session with a command that starts it (prefix `exec` so the session ends " ++
+    "with the agent). Act only on sessions you spawned: do not type into, read, clear, restart, or close the " ++
+    "user's other sessions unless they name them, and never close your own session or call quit_app unless " ++
+    "asked. Start background work with focus=false so the user keeps typing, and close the sessions you spawned " ++
+    "when their work is done.";
+
+const outside_instructions =
+    " This server's environment names no Architect session: the client may run outside Architect, or may not pass " ++
+    "its environment on to MCP servers (Codex does not by default). If `printenv ARCHITECT_SESSION_ID` prints a " ++
+    "value in your shell, you are inside Architect; otherwise use these tools only when the user asks you to " ++
+    "control Architect.";
+
+/// Guidance that depends on where the client runs. The server inherits the
+/// client's environment, which carries the address of the terminal the agent
+/// lives in when that terminal is an Architect session.
+fn composeInstructions(allocator: std.mem.Allocator, session_id: ?[]const u8, instance_id: ?[]const u8) ![]u8 {
+    if (session_id != null and instance_id != null) {
+        return allocator.print(base_instructions ++ inside_instructions, .{ session_id.?, instance_id.? });
+    }
+    return allocator.print(base_instructions ++ outside_instructions, .{});
+}
 
 const JsonRpcErrorCode = enum(i32) {
     parse_error = -32700,
@@ -158,7 +182,9 @@ fn handleMessage(
     }
 
     if (std.mem.eql(u8, method_value.string, "initialize")) {
-        try writeInitializeResult(allocator, io, stdout_file, id_value, object.get("params"));
+        const instructions = try composeInstructions(allocator, env.get("ARCHITECT_SESSION_ID"), env.get("ARCHITECT_INSTANCE_ID"));
+        defer allocator.free(instructions);
+        try writeInitializeResult(allocator, io, stdout_file, id_value, object.get("params"), instructions);
     } else if (std.mem.eql(u8, method_value.string, "ping")) {
         try writeEmptyResult(allocator, io, stdout_file, id_value);
     } else if (std.mem.eql(u8, method_value.string, "tools/list")) {
@@ -241,6 +267,7 @@ fn writeInitializeResult(
     stdout_file: std.Io.File,
     id_value: ?std.json.Value,
     params_value: ?std.json.Value,
+    instructions: []const u8,
 ) !void {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
@@ -263,7 +290,7 @@ fn writeInitializeResult(
     try json.write(server_version);
     try json.endObject();
     try json.objectField("instructions");
-    try json.write(server_instructions);
+    try json.write(instructions);
     try endRpcResult(&json);
 
     try writeJsonLine(io, stdout_file, out.written());
@@ -618,7 +645,7 @@ test "initialize negotiates the protocol version and returns instructions" {
         defer params.deinit();
 
         const out = try tmp.dir.createFile(io, "initialize.jsonl", .{ .truncate = true });
-        try writeInitializeResult(allocator, io, out, std.json.Value{ .integer = 1 }, params.value);
+        try writeInitializeResult(allocator, io, out, std.json.Value{ .integer = 1 }, params.value, "usage notes");
         out.close(io);
 
         const output = try tmp.dir.readFileAlloc(io, "initialize.jsonl", allocator, .limited(16 * 1024));
@@ -627,8 +654,32 @@ test "initialize negotiates the protocol version and returns instructions" {
         defer parsed.deinit();
         const result = (try jsonField(parsed.value.object, "result")).object;
         try std.testing.expectEqualStrings(case.expected, result.get("protocolVersion").?.string);
-        try std.testing.expect(result.get("instructions").?.string.len > 0);
+        try std.testing.expectEqualStrings("usage notes", result.get("instructions").?.string);
         try std.testing.expect(result.get("capabilities").?.object.get("tools") != null);
+    }
+}
+
+test "instructions tell an agent inside Architect its address and the etiquette" {
+    const allocator = std.testing.allocator;
+    const text = try composeInstructions(allocator, "3", "1-ab");
+    defer allocator.free(text);
+    try std.testing.expect(std.mem.startsWith(u8, text, base_instructions));
+    try std.testing.expect(std.mem.indexOf(u8, text, "session 3 of instance 1-ab") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "Act only on sessions you spawned") != null);
+}
+
+test "instructions report a client outside Architect, whether the address is missing or partial" {
+    const allocator = std.testing.allocator;
+    const cases = [_]struct { session: ?[]const u8, instance: ?[]const u8 }{
+        .{ .session = null, .instance = null },
+        .{ .session = "3", .instance = null },
+        .{ .session = null, .instance = "1-ab" },
+    };
+    for (cases) |case| {
+        const text = try composeInstructions(allocator, case.session, case.instance);
+        defer allocator.free(text);
+        try std.testing.expect(std.mem.indexOf(u8, text, "names no Architect session") != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "Act only on sessions you spawned") == null);
     }
 }
 
