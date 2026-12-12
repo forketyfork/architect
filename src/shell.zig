@@ -1,8 +1,10 @@
 // Shell process wrapper: spawns a login shell connected to a PTY and provides
 // minimal read/write/wait helpers for the main event loop.
 const std = @import("std");
+const builtin = @import("builtin");
 const assets = @import("assets");
 const posix = std.posix;
+const claude_plugin = @import("claude_plugin.zig");
 const clock = @import("clock.zig");
 const env = @import("env.zig");
 const proc = @import("proc.zig");
@@ -33,6 +35,9 @@ var architect_command_setup_done: bool = false;
 var architect_command_dir_buf: [std.fs.max_path_bytes]u8 = undefined;
 var architect_command_path_buf: [std.fs.max_path_bytes]u8 = undefined;
 var architect_command_dir_z: ?[:0]const u8 = null;
+var claude_plugin_dirs_buf: [2 * std.fs.max_path_bytes]u8 = undefined;
+var claude_plugin_dirs_z: ?[:0]const u8 = null;
+var test_home_z: ?[:0]const u8 = null;
 var architect_zsh_profile_setup_done: bool = false;
 var architect_zsh_profile_ready: bool = false;
 
@@ -53,10 +58,8 @@ const architect_command_script =
     \\    architect notify <state|json>
     \\    architect notify   (reads stdin)
     \\    architect hook claude|codex|gemini
-    \\    architect integrate [claude|codex|all]
     \\"""
-++ "\n" ++ @embedFile("claude_mailbox.py") ++ "\n" ++ @embedFile("agent_integration.py") ++ "\n" ++
-    "ARCHITECT_SKILL = r'''" ++ @embedFile("architect_skill.md") ++ "'''\n" ++
+++ "\n" ++ @embedFile("claude_mailbox.py") ++ "\n" ++
     \\import datetime
     \\import shutil
     \\
@@ -153,7 +156,6 @@ const architect_command_script =
     \\        print("Usage: architect notify <state|json>", file=sys.stderr)
     \\        print("       architect notify  (reads stdin)", file=sys.stderr)
     \\        print("       architect hook claude|codex|gemini", file=sys.stderr)
-    \\        print("       architect integrate [claude|codex|all] [--mcp-path PATH]", file=sys.stderr)
     \\        print("       architect story|review <filename>", file=sys.stderr)
     \\
     \\def timestamp_suffix() -> str:
@@ -469,8 +471,6 @@ const architect_command_script =
     \\            return 0
     \\        notify_architect(state)
     \\        return 0
-    \\    if cmd == "integrate":
-    \\        return run_integrate(sys.argv[2:], ARCHITECT_SKILL)
     \\    if cmd == "hook":
     \\        if len(sys.argv) < 3:
     \\            print_usage()
@@ -672,6 +672,45 @@ fn setEnv(name: [:0]const u8, value: [:0]const u8) void {
     }
 }
 
+/// Home directory under which Architect generates its shell support files
+/// (terminfo, the `architect` helper, the Claude plugin). Tests spawn real
+/// shells, so they get a directory of their own instead of the developer's
+/// real ~/.cache/architect.
+fn generatedHome(io: std.Io) ?[]const u8 {
+    if (builtin.is_test) return testHome(io);
+    return env.get("HOME");
+}
+
+fn generatedRuntimeDir() ?[]const u8 {
+    if (builtin.is_test) return null;
+    return env.get("XDG_RUNTIME_DIR");
+}
+
+fn testHome(io: std.Io) ?[:0]const u8 {
+    if (test_home_z) |home| return home;
+    const cwd = std.Io.Dir.cwd().realPathFileAlloc(io, ".", std.heap.c_allocator) catch |err| {
+        log.warn("test home: cannot resolve the working directory: {}", .{err});
+        return null;
+    };
+    defer std.heap.c_allocator.free(cwd);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/.zig-cache/architect-test-home", .{cwd}) catch |err| {
+        log.warn("test home: path too long: {}", .{err});
+        return null;
+    };
+    const home = std.heap.c_allocator.dupeSentinel(u8, path, 0) catch |err| {
+        log.warn("test home: out of memory: {}", .{err});
+        return null;
+    };
+    std.Io.Dir.cwd().createDirPath(io, home) catch |err| {
+        log.warn("test home: cannot create {s}: {}", .{ home, err });
+        std.heap.c_allocator.free(home);
+        return null;
+    };
+    test_home_z = home;
+    return home;
+}
+
 /// Ensure xterm-ghostty terminfo is compiled and available.
 /// Installs to ~/.cache/architect/terminfo. Must be called from parent process before fork.
 pub fn ensureTerminfoSetup(io: std.Io) void {
@@ -679,7 +718,7 @@ pub fn ensureTerminfoSetup(io: std.Io) void {
     terminfo_setup_done = true;
 
     // Install to ~/.cache/architect/terminfo
-    const home = env.get("HOME") orelse {
+    const home = generatedHome(io) orelse {
         log.warn("HOME not set, cannot install terminfo, falling back to {s}", .{fallback_term});
         return;
     };
@@ -790,8 +829,8 @@ fn ensureArchitectCommandSetup(io: std.Io) void {
     if (architect_command_setup_done) return;
     architect_command_setup_done = true;
 
-    const runtime_dir = env.get("XDG_RUNTIME_DIR");
-    const home = env.get("HOME");
+    const runtime_dir = generatedRuntimeDir();
+    const home = generatedHome(io);
     const base_dir_z: [:0]const u8 = if (runtime_dir) |dir|
         std.fmt.bufPrintSentinel(&architect_command_base_buf, "{s}/architect", .{dir}, 0) catch |err| {
             log.warn("failed to format architect runtime path: {}", .{err});
@@ -852,6 +891,33 @@ fn ensureArchitectCommandSetup(io: std.Io) void {
     };
 
     architect_command_dir_z = bin_dir_z;
+    ensureClaudePlugin(io, base_dir);
+}
+
+/// Writes the Claude Code plugin next to the helper and prepares the value of
+/// CLAUDE_CODE_PLUGIN_DIRS for the shells. Without a sibling `architect-mcp`
+/// the skill would promise tools that do not exist, so nothing is offered.
+fn ensureClaudePlugin(io: std.Io, base_dir: []const u8) void {
+    var mcp_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const mcp_path = claude_plugin.siblingMcpPath(io, &mcp_buf) orelse {
+        log.warn("no architect-mcp next to the executable; Claude Code sessions will not get the Architect plugin", .{});
+        return;
+    };
+
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const plugin_dir = std.fmt.bufPrint(&dir_buf, "{s}/{s}", .{ base_dir, claude_plugin.dir_name }) catch |err| {
+        log.warn("failed to format the Claude plugin path: {}", .{err});
+        return;
+    };
+    claude_plugin.write(std.heap.c_allocator, io, plugin_dir, mcp_path) catch |err| {
+        log.warn("failed to write the Claude plugin to {s}: {}", .{ plugin_dir, err });
+        return;
+    };
+
+    claude_plugin_dirs_z = claude_plugin.joinPluginDirs(&claude_plugin_dirs_buf, plugin_dir, env.get(claude_plugin.env_name)) catch |err| {
+        log.warn("{s} does not fit the plugin directory list ({}); Claude Code sessions will not get the Architect plugin", .{ claude_plugin.env_name, err });
+        return;
+    };
 }
 
 fn isShellNamed(shell_path: []const u8, name: []const u8) bool {
@@ -1101,6 +1167,7 @@ pub const Shell = struct {
             setDefaultEnv("TERM_PROGRAM", default_term_program);
             configureZshPathInjection(shell_path);
             ensureArchitectCommandPath();
+            if (claude_plugin_dirs_z) |dirs| setEnv(claude_plugin.env_name, dirs);
 
             // Change to specified directory or home directory before spawning shell.
             // Try working_dir first, fall back to HOME.
@@ -1324,64 +1391,4 @@ test "architect hook claude installs lifecycle hooks into unfiltered groups, onc
             return err;
         };
     }
-}
-
-test "architect integrate installs the embedded skill and registers the MCP server" {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-    const io = testing.io;
-    env.initForTest();
-
-    const python = findExecutableInPath(io, "python3") orelse return error.SkipZigTest;
-
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try tmp.dir.realPathFileAlloc(io, ".", allocator);
-    defer allocator.free(home);
-
-    const script_path = try std.fs.path.join(allocator, &.{ home, "architect" });
-    defer allocator.free(script_path);
-    {
-        const script = try std.Io.Dir.createFileAbsolute(io, script_path, .{});
-        defer script.close(io);
-        try script.writeStreamingAll(io, architect_command_script);
-    }
-
-    // Stand-ins for the agent CLI and the MCP helper; the script only needs
-    // them to exit successfully and to be found on PATH.
-    const bin_dir = try std.fs.path.join(allocator, &.{ home, "bin" });
-    defer allocator.free(bin_dir);
-    try std.Io.Dir.createDirAbsolute(io, bin_dir, .default_dir);
-    for ([_][]const u8{ "claude", "architect-mcp" }) |name| {
-        const path = try std.fs.path.join(allocator, &.{ bin_dir, name });
-        defer allocator.free(path);
-        const file = try std.Io.Dir.createFileAbsolute(io, path, .{});
-        defer file.close(io);
-        try file.writeStreamingAll(io, "#!/bin/sh\nexit 0\n");
-        try file.setPermissions(io, .fromMode(0o755));
-    }
-    const path_value = try allocator.print("{s}:/usr/bin:/bin", .{bin_dir});
-    defer allocator.free(path_value);
-
-    var environ_map = std.process.Environ.Map.init(allocator);
-    defer environ_map.deinit();
-    try environ_map.put("HOME", home);
-    try environ_map.put("PATH", path_value);
-
-    const result = try proc.run(allocator, io, .{
-        .argv = &.{ python, script_path, "integrate", "claude" },
-        .environ_map = &environ_map,
-    });
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    testing.expectEqual(proc.Term{ .exited = 0 }, result.term) catch |err| {
-        std.debug.print("integrate failed: {s}{s}\n", .{ result.stdout, result.stderr });
-        return err;
-    };
-
-    const skill_path = try std.fs.path.join(allocator, &.{ home, ".claude", "skills", "architect", "SKILL.md" });
-    defer allocator.free(skill_path);
-    const installed = try std.Io.Dir.cwd().readFileAlloc(io, skill_path, allocator, .limited(64 * 1024));
-    defer allocator.free(installed);
-    try testing.expectEqualStrings(@embedFile("architect_skill.md"), installed);
 }
