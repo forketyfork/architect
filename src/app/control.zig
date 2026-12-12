@@ -392,7 +392,7 @@ pub const Request = union(Op) {
 
     /// The instance the request is addressed to, if it names one. Operations
     /// on a session or on the app's view always do; spawning, listing,
-    /// reading the app state, and showing a toast may leave it to the newest
+    /// reading the app state, showing a toast or asking a choice may leave it to the newest
     /// app.
     pub fn targetInstance(self: *const Request) ?InstanceId {
         return switch (self.*) {
