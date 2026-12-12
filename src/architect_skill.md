@@ -5,13 +5,13 @@ description: Use when you run inside the Architect terminal multiplexer (TERM_PR
 
 # Working inside Architect
 
-Architect is the terminal multiplexer this session runs in. Its terminals (sessions) are tiles in one window, and you can control them through the `architect` MCP server.
+Architect is the terminal multiplexer this session runs in. Its terminals (sessions) are tiles in one window, and you can control them through the Architect tools.
 
 ## Check where you are
 
 Run `printenv ARCHITECT_INSTANCE_ID ARCHITECT_SESSION_ID`. If it prints nothing, you are not inside Architect: say so and do not use these tools. Otherwise the two values are your own address (`instance_id`, `session_id`). `spawn_session`, `list_sessions`, `get_state`, `show_toast`, and `pick` default to the newest instance; every other tool needs the `instance_id`, and the session tools need the `session_id` too.
 
-The tools are `mcp__architect__*` in Claude Code and the `architect` server in Codex. If they are missing, tell the user to run `architect integrate` in an Architect terminal and restart the agent. Do not imitate them with `osascript`, `open`, or `tmux`.
+The tools are `mcp__plugin_architect_architect__*` in Claude Code (an MCP server named `architect` in Codex). If they are missing, tell the user that Architect provides them to Claude Code 2.1.280 or newer sessions started inside its terminals, and that a session started before the update must be restarted. Do not imitate them with `osascript`, `open`, or `tmux`.
 
 ## Recipes
 

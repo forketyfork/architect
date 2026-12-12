@@ -75,6 +75,7 @@ test {
     _ = @import("session/notify.zig");
     _ = @import("session/pty_reader.zig");
     _ = @import("session/state.zig");
+    _ = @import("claude_plugin.zig");
     _ = @import("shell.zig");
     _ = @import("ui/components/picker.zig");
     _ = @import("ui/components/cwd_bar.zig");

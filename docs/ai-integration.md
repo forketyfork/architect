@@ -30,16 +30,23 @@ Helper paths:
 - Release app bundle: `Architect.app/Contents/MacOS/architect-mcp`
 - Homebrew: `architect-mcp` on `PATH`, with the app-bundle path under `$(brew --prefix)/Cellar/architect/<version>/Architect.app/Contents/MacOS/architect-mcp` as a fallback
 
-Agents started inside an Architect terminal only see these tools when their CLI has the server registered. From inside an Architect terminal, run once:
+### Claude Code: automatic, per session
 
-```bash
-architect integrate            # Claude Code and Codex, whichever is installed
-architect integrate claude     # or just one
+Every shell Architect spawns has `CLAUDE_CODE_PLUGIN_DIRS` set (Claude Code 2.1.280 or newer; an existing value is kept and Architect's directory is put in front of it). Claude Code loads each listed directory as a plugin for that process only, so a Claude Code session started in an Architect terminal gets the `architect` skill and the tools above without any setup, and a session started anywhere else gets neither. Nothing is written to `~/.claude` or to any Claude Code settings.
+
+On every launch Architect rewrites the plugin into its cache directory (`<runtime or cache dir>/architect/claude-plugin`): a manifest, the skill (`skills/architect/SKILL.md`), and an `.mcp.json` whose command is the absolute path of the `architect-mcp` next to the running executable, so the plugin always matches the running version. Without a sibling `architect-mcp`, Architect logs a warning and offers no plugin. Claude Code drops a plugin MCP server whose command is identical to one already registered; if you registered `architect-mcp` yourself with the same path, you simply keep that registration. Managed Claude Code settings can disable `CLAUDE_CODE_PLUGIN_DIRS`.
+
+The skill tells an agent how to open and drive neighboring terminals and the etiquette to follow: act only on sessions it spawned, start background work with `focus: false`, close what it opened. The server's `initialize` instructions carry the same guidance: inside a session they name the agent's own `instance_id` and `session_id` (the server inherits `ARCHITECT_SESSION_ID` and `ARCHITECT_INSTANCE_ID` from the agent), and without them they ask the agent to check `ARCHITECT_SESSION_ID` in its shell.
+
+### Codex
+
+Codex has no per-session mechanism for skills or MCP servers, so register the server once yourself (`codex mcp add architect -- architect-mcp`). Codex forwards only the variables a server entry lists in `env_vars` to the server, so add this line to the `[mcp_servers.architect]` table in `~/.codex/config.toml`; without it the server cannot find the running app:
+
+```toml
+env_vars = ["ARCHITECT_SESSION_ID", "ARCHITECT_INSTANCE_ID", "XDG_RUNTIME_DIR"]
 ```
 
-`architect integrate` registers `architect-mcp` for Claude Code at user scope (`claude mcp add --scope user`), so it applies in every directory, and registers it with Codex unless Codex already has an `architect` server, whose entry is never changed. It also installs the `architect` skill (`~/.claude/skills/architect/SKILL.md`, honoring `CLAUDE_CONFIG_DIR`, and `~/.agents/skills/architect/SKILL.md` for Codex). Running it again changes nothing, except that it refreshes an outdated skill after an Architect upgrade. Use `--mcp-path` to register a copy that is not on `PATH`, such as the one inside `Architect.app`. Restart running agent sessions afterwards.
-
-The skill tells an agent how to open and drive neighboring terminals and the etiquette to follow: act only on sessions it spawned, start background work with `focus: false`, close what it opened. Its description limits it to Architect terminals (`TERM_PROGRAM=Architect`, `ARCHITECT_SESSION_ID`). The server's `initialize` instructions carry the same guidance without the skill: inside a session they name the agent's own `instance_id` and `session_id` (the server inherits `ARCHITECT_SESSION_ID` and `ARCHITECT_INSTANCE_ID` from the agent), and without them they ask the agent to check `ARCHITECT_SESSION_ID` in its shell, because some clients do not pass their environment on to MCP servers. Codex, for example, forwards only the variables a server entry lists in `env_vars`; add `env_vars = ["ARCHITECT_SESSION_ID", "ARCHITECT_INSTANCE_ID"]` to the `[mcp_servers.architect]` table in `~/.codex/config.toml` if you want the server itself to know where it runs. The skill does not depend on it. A user-scope registration adds the tool list to agents outside Architect as well, but they are told not to use it unless asked.
+A global registration adds the tool list to agents outside Architect as well, but the server's instructions tell them not to use it unless asked.
 
 To register by hand instead (Claude Code, one project only by default):
 
