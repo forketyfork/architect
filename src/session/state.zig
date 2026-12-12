@@ -1518,7 +1518,7 @@ test "despawn keeps active wait context alive until callback reclaims it" {
     try std.testing.expectEqual(xev.CallbackAction.disarm, action);
 }
 
-test "resetForRespawn clears the display name, agent metadata and unread mail" {
+test "resetForRespawn clears the display name and agent metadata" {
     const allocator = std.testing.allocator;
     const theme = colors_mod.Theme.default();
     const size = pty_mod.Winsize{
@@ -1537,12 +1537,9 @@ test "resetForRespawn clears the display name, agent metadata and unread mail" {
     session.agent_session_id = try allocator.dupe(u8, "sid-42");
     session.agent_metadata_captured = true;
 
-    _ = try session.mailbox.send(allocator, null, "previous session");
     session.resetForRespawn();
 
     try std.testing.expect(session.display_name == null);
-    try std.testing.expectEqual(@as(usize, 0), session.mailbox.messages.items.len);
-    try std.testing.expectEqual(@as(u64, 1), try session.mailbox.send(allocator, null, "new session"));
     try std.testing.expect(session.agent_kind == null);
     try std.testing.expect(session.agent_session_id == null);
     try std.testing.expect(!session.agent_metadata_captured);
@@ -1559,6 +1556,21 @@ fn maybeShrinkPendingWrite(buf: *std.ArrayList(u8), allocator: std.mem.Allocator
     if (buf.items.len == 0 and buf.capacity > pending_write_shrink_threshold) {
         buf.shrinkAndFree(allocator, 0);
     }
+}
+
+test "resetForRespawn gives the replacement session an empty mailbox" {
+    const allocator = std.testing.allocator;
+    var session = try SessionState.init(allocator, std.testing.io, 0, "/bin/zsh", .{
+        .ws_row = 24,
+        .ws_col = 80,
+        .ws_xpixel = 0,
+        .ws_ypixel = 0,
+    }, "sock", colors_mod.Theme.default(), null);
+    defer session.deinit(allocator);
+    _ = try session.mailbox.send(allocator, null, "previous session");
+    session.resetForRespawn();
+    try std.testing.expectEqual(@as(usize, 0), session.mailbox.messages.items.len);
+    try std.testing.expectEqual(@as(u64, 1), try session.mailbox.send(allocator, null, "new session"));
 }
 
 test "pending write shrinks when empty and over threshold" {
