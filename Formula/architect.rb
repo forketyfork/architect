@@ -1,8 +1,8 @@
 class Architect < Formula
   desc "Terminal window manager with AI-powered workspace orchestration"
   homepage "https://github.com/forketyfork/architect"
-  url "https://github.com/forketyfork/architect/archive/refs/tags/v0.74.0.tar.gz"
-  sha256 "7f8a07ee94a407e47d8679eda0318a33d1ff725f31281d22efab836701792987"
+  url "https://github.com/forketyfork/architect/archive/refs/tags/v0.74.1.tar.gz"
+  sha256 "3375f6b88d2407191b8b77a5e6f1d183f97265447ed09cb72288697613cd96a0"
   license "MIT"
 
   depends_on arch: :arm64
