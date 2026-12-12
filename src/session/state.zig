@@ -603,6 +603,7 @@ pub const SessionState = struct {
     }
 
     fn resetForRespawn(self: *SessionState) void {
+        self.mailbox.deinit(self.allocator);
         self.clearTerminalSelection();
         self.pending_write.clearAndFree(self.allocator);
         self.quit_capture.clearAndFree(self.allocator);
@@ -1517,7 +1518,7 @@ test "despawn keeps active wait context alive until callback reclaims it" {
     try std.testing.expectEqual(xev.CallbackAction.disarm, action);
 }
 
-test "resetForRespawn clears the display name and agent metadata" {
+test "resetForRespawn clears the display name, agent metadata and unread mail" {
     const allocator = std.testing.allocator;
     const theme = colors_mod.Theme.default();
     const size = pty_mod.Winsize{
@@ -1536,9 +1537,12 @@ test "resetForRespawn clears the display name and agent metadata" {
     session.agent_session_id = try allocator.dupe(u8, "sid-42");
     session.agent_metadata_captured = true;
 
+    _ = try session.mailbox.send(allocator, null, "previous session");
     session.resetForRespawn();
 
     try std.testing.expect(session.display_name == null);
+    try std.testing.expectEqual(@as(usize, 0), session.mailbox.messages.items.len);
+    try std.testing.expectEqual(@as(u64, 1), try session.mailbox.send(allocator, null, "new session"));
     try std.testing.expect(session.agent_kind == null);
     try std.testing.expect(session.agent_session_id == null);
     try std.testing.expect(!session.agent_metadata_captured);
