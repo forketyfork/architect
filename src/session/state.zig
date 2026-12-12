@@ -198,6 +198,8 @@ pub const SessionState = struct {
     shell_path: []const u8,
     pty_size: pty_mod.Winsize,
     session_id_z: [session_id_buf_len:0]u8,
+    mailbox: @import("mailbox.zig").Mailbox = .{},
+    control_endpoint: ?shell_mod.Shell.ControlEndpoint = null,
     notify_sock_z: [:0]const u8,
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -321,6 +323,7 @@ pub const SessionState = struct {
             self.pty_size,
             &self.session_id_z,
             self.notify_sock_z,
+            self.control_endpoint,
             working_dir,
         );
         var shell_owned = true;
@@ -432,6 +435,7 @@ pub const SessionState = struct {
     }
 
     fn teardown(self: *SessionState, allocator: std.mem.Allocator, wait_ctx_cleanup: WaitContextCleanup) void {
+        self.mailbox.deinit(allocator);
         self.pending_write.deinit(allocator);
         self.pending_write = .empty;
         self.quit_capture.deinit(allocator);

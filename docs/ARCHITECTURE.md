@@ -468,6 +468,8 @@ architect-mcp MCP tool result
 
 Agent hooks feed the same board: the main loop applies each status notification (`start`, `awaiting_approval`, `done`) to `agent_state.Board`, records deliveries from `send_input`, and reconciles session liveness every frame. Every accepted change takes the next app-wide sequence number and signals the control listener. The design and its rejected alternatives are in [`docs/superpowers/specs/2026-11-04-mcp-agent-control-design.md`](superpowers/specs/2026-11-04-mcp-agent-control-design.md).
 
+Each live session owns a bounded FIFO mailbox (`session/mailbox.zig`). The main thread serializes sends, snapshots, and acknowledgements from control clients. Acknowledgements remove only the observed prefix. Session teardown releases queued bodies and resets the sequence before a slot is reused. Child shells inherit the control endpoint and instance id so Claude's receiver can address its own session directly and return peer feedback as hook context.
+
 Every operation except `wait_for_session` is answered inside the frame that drains it, and the frame it runs in always renders (`had_control_requests` is a render demand). Two consequences shape the window operations, described in [`docs/superpowers/specs/2026-11-22-mcp-full-control-design.md`](superpowers/specs/2026-11-22-mcp-full-control-design.md):
 
 - A view change cannot wait for a running animation, so `focus_session`, `set_view_mode`, and the reader overlay first end it at its target mode (`settleViewTransition`), then start their own change through the same `AnimationState` transitions the keyboard shortcuts use. The loop's existing animation bookkeeping carries the new animation to its end.

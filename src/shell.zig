@@ -54,12 +54,9 @@ const architect_command_script =
     \\    architect notify   (reads stdin)
     \\    architect hook claude|codex|gemini
     \\"""
+++ "\n" ++ @embedFile("claude_mailbox.py") ++ "\n" ++
     \\import datetime
-    \\import json
-    \\import os
     \\import shutil
-    \\import socket
-    \\import sys
     \\
     \\try:
     \\    import tomllib
@@ -320,6 +317,15 @@ const architect_command_script =
     \\            group["hooks"].append({"type": "command", "command": command})
     \\            changed = True
     \\
+    \\    for event in ("UserPromptSubmit", "PostToolUse"):
+    \\        groups = hooks.setdefault(event, [])
+    \\        if not isinstance(groups, list):
+    \\            groups = hooks[event] = []
+    \\        command = f"architect mailbox-hook {event}"
+    \\        if not hooks_have_needles([g for g in groups if is_unfiltered_group(g)], (command,)):
+    \\            ensure_unfiltered_group(groups)["hooks"].append({"type": "command", "command": command})
+    \\            changed = True
+    \\
     \\    return changed
     \\
     \\def ensure_gemini_hooks(data: dict) -> bool:
@@ -446,6 +452,9 @@ const architect_command_script =
     \\        return 1
     \\
     \\    cmd = sys.argv[1]
+    \\    if cmd == "mailbox-hook" and len(sys.argv) == 3:
+    \\        deliver_claude_mail(sys.argv[2])
+    \\        return 0
     \\    if cmd == "notify":
     \\        raw_arg = sys.argv[2] if len(sys.argv) >= 3 else sys.stdin.read()
     \\        if not raw_arg.strip():
@@ -1033,7 +1042,9 @@ pub const Shell = struct {
     const name_session: [:0]const u8 = "ARCHITECT_SESSION_ID\x00";
     const name_sock: [:0]const u8 = "ARCHITECT_NOTIFY_SOCK\x00";
 
-    pub fn spawn(io: std.Io, shell_path: []const u8, size: pty_mod.Winsize, session_id: [:0]const u8, notify_sock: [:0]const u8, working_dir: ?[:0]const u8) SpawnError!Shell {
+    pub const ControlEndpoint = struct { socket: [:0]const u8, instance_id: [:0]const u8 };
+
+    pub fn spawn(io: std.Io, shell_path: []const u8, size: pty_mod.Winsize, session_id: [:0]const u8, notify_sock: [:0]const u8, control_endpoint: ?ControlEndpoint, working_dir: ?[:0]const u8) SpawnError!Shell {
         // Ensure terminfo is set up (parent process, before fork)
         ensureTerminfoSetup(io);
         ensureArchitectCommandSetup(io);
@@ -1057,6 +1068,10 @@ pub const Shell = struct {
             posix_util.dup2(pty_instance.slave, posix.STDOUT_FILENO) catch std.c._exit(1);
             posix_util.dup2(pty_instance.slave, posix.STDERR_FILENO) catch std.c._exit(1);
 
+            if (control_endpoint) |endpoint| {
+                setEnv("ARCHITECT_CONTROL_SOCK", endpoint.socket);
+                setEnv("ARCHITECT_INSTANCE_ID", endpoint.instance_id);
+            }
             if (libc.setenv(name_session.ptr, session_id, 1) != 0) {
                 std.c._exit(1);
             }
@@ -1283,6 +1298,8 @@ test "architect hook claude installs lifecycle hooks into unfiltered groups, onc
     const expected = [_]struct { event: []const u8, command: []const u8 }{
         .{ .event = "SessionStart", .command = "architect notify ready || true" },
         .{ .event = "UserPromptSubmit", .command = "architect notify start || true" },
+        .{ .event = "UserPromptSubmit", .command = "architect mailbox-hook UserPromptSubmit" },
+        .{ .event = "PostToolUse", .command = "architect mailbox-hook PostToolUse" },
         .{ .event = "Stop", .command = "architect notify done || true" },
         .{ .event = "Notification", .command = "architect notify awaiting_approval || true" },
     };

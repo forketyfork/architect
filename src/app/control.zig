@@ -57,6 +57,7 @@ pub const ErrorCode = enum {
     instance_not_found,
     session_exited,
     session_busy,
+    mailbox_full,
     input_not_ready,
     input_failed,
     too_many_waiters,
@@ -80,6 +81,9 @@ pub const ErrorCode = enum {
 pub const Op = enum {
     spawn_session,
     list_sessions,
+    send_mail,
+    read_mailbox,
+    ack_mail,
     send_input,
     wait_for_session,
     terminate_session,
@@ -159,6 +163,19 @@ pub const SpawnRequest = struct {
 
 pub const ListRequest = struct {
     instance_id: ?InstanceId = null,
+};
+
+pub const MailRequest = struct {
+    instance_id: InstanceId,
+    session_id: usize,
+    from_session_id: ?usize,
+    body: []const u8,
+};
+
+pub const AckMailRequest = struct {
+    instance_id: InstanceId,
+    session_id: usize,
+    through: u64,
 };
 
 pub const SendInputRequest = struct {
@@ -305,6 +322,9 @@ pub const QuitRequest = struct {
 pub const Request = union(Op) {
     spawn_session: SpawnRequest,
     list_sessions: ListRequest,
+    send_mail: MailRequest,
+    read_mailbox: SessionRequest,
+    ack_mail: AckMailRequest,
     send_input: SendInputRequest,
     wait_for_session: WaitRequest,
     terminate_session: TerminateRequest,
@@ -326,11 +346,14 @@ pub const Request = union(Op) {
     pub fn deinit(self: *Request, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .spawn_session => |*spawn| spawn.deinit(allocator),
+            .send_mail => |mail| allocator.free(mail.body),
             .send_input => |*send| send.deinit(allocator),
             .send_keys => |*send| send.deinit(allocator),
             .change_directory => |*change| change.deinit(allocator),
             .show_overlay => |*show| show.deinit(allocator),
             .show_toast => |*toast| toast.deinit(allocator),
+            .read_mailbox,
+            .ack_mail,
             .list_sessions,
             .wait_for_session,
             .terminate_session,
@@ -681,6 +704,8 @@ pub const ParseError = error{
     InvalidInstanceId,
     MissingSessionId,
     InvalidSessionId,
+    InvalidMailBody,
+    InvalidThrough,
     MissingText,
     InvalidText,
     InvalidSubmit,
@@ -728,6 +753,8 @@ pub fn parseErrorMessage(err: ParseError) []const u8 {
         error.InvalidInstanceId => "instance_id must be an instance id returned by Architect",
         error.MissingSessionId => "session_id is required",
         error.InvalidSessionId => "session_id must be a non-negative integer",
+        error.InvalidMailBody => "body must be nonempty, free of NUL bytes, and at most 4096 bytes",
+        error.InvalidThrough => "through must be a non-negative message sequence",
         error.MissingText => "text is required",
         error.InvalidText => "text must be a non-empty string without NUL bytes and at most 256 KiB",
         error.InvalidSubmit => "submit must be a boolean",
@@ -795,6 +822,22 @@ pub fn parseArguments(allocator: std.mem.Allocator, op: Op, arguments: ?std.json
     return switch (op) {
         .spawn_session => .{ .spawn_session = try parseSpawnArguments(allocator, object) },
         .list_sessions => .{ .list_sessions = try parseListArguments(object) },
+        .send_mail => blk: {
+            const args = try Arguments.init(object, &.{ "instance_id", "session_id", "from_session_id", "body" });
+            break :blk .{ .send_mail = .{
+                .instance_id = try args.instanceId(),
+                .session_id = try args.sessionId(),
+                .from_session_id = if (args.optional("from_session_id")) |id| try parseSessionId(id) else null,
+                .body = try duplicateStringField(allocator, args.get("body") orelse return error.InvalidMailBody, 4096, error.InvalidMailBody),
+            } };
+        },
+        .read_mailbox => .{ .read_mailbox = try parseSessionArguments(object) },
+        .ack_mail => blk: {
+            const args = try Arguments.init(object, &.{ "instance_id", "session_id", "through" });
+            const through = args.get("through") orelse return error.InvalidThrough;
+            if (through != .integer or through.integer < 0) return error.InvalidThrough;
+            break :blk .{ .ack_mail = .{ .instance_id = try args.instanceId(), .session_id = try args.sessionId(), .through = @intCast(through.integer) } };
+        },
         .send_input => .{ .send_input = try parseSendInputArguments(allocator, object) },
         .wait_for_session => .{ .wait_for_session = try parseWaitArguments(object) },
         .terminate_session => .{ .terminate_session = try parseSessionArguments(object) },
@@ -3040,4 +3083,23 @@ test "newestDiscoveryCandidateIndex picks the highest mtime" {
     };
 
     try std.testing.expectEqual(@as(usize, 1), newestDiscoveryCandidateIndex(&candidates));
+}
+
+test "mail validates the instance, recipient, bounded body and acknowledgement cursor" {
+    const allocator = std.testing.allocator;
+    var request = try parseRequestText(allocator,
+        \\{"op":"send_mail","arguments":{"instance_id":"1-ab","session_id":1,"from_session_id":2,"body":"feedback"}}
+    );
+    defer request.deinit(allocator);
+    try std.testing.expectEqualStrings("feedback", request.send_mail.body);
+    try std.testing.expectEqual(@as(?usize, 2), request.send_mail.from_session_id);
+    try std.testing.expectError(error.MissingInstanceId, parseRequestText(allocator,
+        \\{"op":"read_mailbox","arguments":{"session_id":1}}
+    ));
+    try std.testing.expectError(error.InvalidMailBody, parseRequestText(allocator,
+        \\{"op":"send_mail","arguments":{"instance_id":"1-ab","session_id":1,"body":""}}
+    ));
+    try std.testing.expectError(error.InvalidThrough, parseRequestText(allocator,
+        \\{"op":"ack_mail","arguments":{"instance_id":"1-ab","session_id":1,"through":-1}}
+    ));
 }

@@ -41,6 +41,7 @@ pub fn main(init: std.process.Init) !void {
 test {
     _ = @import("app/agent_control.zig");
     _ = @import("app/agent_state.zig");
+    _ = @import("session/mailbox.zig");
     _ = @import("app/app_state.zig");
     _ = @import("app/control.zig");
     _ = @import("app/frame_schedule.zig");

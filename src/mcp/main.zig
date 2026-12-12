@@ -443,6 +443,9 @@ fn listedTools(parsed: std.json.Parsed(std.json.Value)) ![]const std.json.Value 
 fn requiresInstance(op: control.Op) bool {
     return switch (op) {
         .spawn_session, .list_sessions, .get_state, .show_toast => false,
+        .send_mail,
+        .read_mailbox,
+        .ack_mail,
         .send_input,
         .wait_for_session,
         .terminate_session,
