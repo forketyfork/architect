@@ -49,9 +49,13 @@ pub const CodeBlockMeta = struct {
 
 pub const ParseOptions = struct {
     story_mode: bool = false,
+    document_mode: bool = false,
 };
 
+pub const SourceRange = struct { first: usize, last: usize };
+
 pub const DisplayBlock = struct {
+    source: ?SourceRange = null,
     kind: BlockKind,
     level: u8 = 0,
     ordered_index: ?usize = null,
@@ -69,6 +73,12 @@ pub fn parseStory(allocator: std.mem.Allocator, input: []const u8) !std.ArrayLis
     return parseWithOptions(allocator, input, .{ .story_mode = true });
 }
 
+/// Parses a file for review. Each rendered block retains its inclusive, one-based
+/// source range, independent of wrapping, repeated text or terminal heuristics.
+pub fn parseDocument(allocator: std.mem.Allocator, input: []const u8) !std.ArrayList(DisplayBlock) {
+    return parseWithOptions(allocator, input, .{ .document_mode = true });
+}
+
 fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: ParseOptions) !std.ArrayList(DisplayBlock) {
     var blocks = std.ArrayList(DisplayBlock).empty;
     errdefer freeBlocks(allocator, &blocks);
@@ -82,8 +92,17 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
     var is_story_diff = false;
     var story_diff_first_line = true;
 
+    var line_number: usize = 0;
+    var paragraph_start: usize = 1;
     var line_start: usize = 0;
     while (line_start < input.len) {
+        line_number += 1;
+        const first_new = blocks.items.len;
+        defer if (options.document_mode) {
+            for (blocks.items[first_new..]) |*block| {
+                if (block.source == null) block.source = .{ .first = line_number, .last = line_number };
+            }
+        };
         const line_info = readLine(input, line_start);
         const line = trimRightSpaces(line_info.line);
         const next_start = line_info.next_start orelse input.len;
@@ -114,7 +133,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
         }
 
         if (isFenceLine(line)) {
-            try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+            try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
             in_code = true;
             const lang = parseFenceLanguage(line);
             if (options.story_mode and std.mem.eql(u8, lang, "story-diff")) {
@@ -134,15 +153,15 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
         }
 
         if (line.len == 0) {
-            try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+            try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
             try blocks.append(allocator, .{ .kind = .blank });
             line_start = next_start;
             continue;
         }
 
-        if (!options.story_mode) {
+        if (!options.story_mode and !options.document_mode) {
             if (std.mem.eql(u8, line, prompt_marker_line)) {
-                try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+                try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
                 try blocks.append(allocator, .{ .kind = .prompt_separator });
                 line_start = next_start;
                 continue;
@@ -151,7 +170,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
             const has_recent_prompt_separator = blocks.items.len > 0 and
                 blocks.items[blocks.items.len - 1].kind == .prompt_separator;
             if (isPromptHeuristicLine(line) and !has_recent_prompt_separator) {
-                try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+                try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
                 try blocks.append(allocator, .{ .kind = .prompt_separator });
             }
         }
@@ -159,7 +178,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
         if (isTableRowCandidate(line) and line_info.next_start != null) {
             const sep_info = readLine(input, line_info.next_start.?);
             if (isTableSeparatorLine(sep_info.line)) {
-                try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+                try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
 
                 var table_lines = std.ArrayList([]const u8).empty;
                 errdefer table_lines.deinit(allocator);
@@ -174,7 +193,13 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
                     scan_start = row_info.next_start orelse input.len;
                 }
 
+                const table_start = blocks.items.len;
                 try appendTableBlocks(allocator, &blocks, table_lines.items);
+                // The separator occupies a source line and a display block too.
+                for (blocks.items[table_start..], line_number..) |*row, number| {
+                    if (options.document_mode) row.source = .{ .first = number, .last = number };
+                }
+                line_number += table_lines.items.len;
                 table_lines.deinit(allocator);
                 line_start = scan_start;
                 continue;
@@ -182,7 +207,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
         }
 
         if (parseHeading(line)) |heading| {
-            try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+            try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
             var block = DisplayBlock{ .kind = .heading, .level = heading.level };
             block.spans = try parseInlineSpans(allocator, heading.text);
             try blocks.append(allocator, block);
@@ -191,7 +216,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
         }
 
         if (parseListItem(line)) |item| {
-            try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+            try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
             var block = DisplayBlock{
                 .kind = .list_item,
                 .level = item.indent,
@@ -205,7 +230,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
         }
 
         if (parseBlockquote(line)) |quote| {
-            try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+            try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
             var block = DisplayBlock{ .kind = .blockquote, .level = quote.depth };
             block.spans = try parseInlineSpans(allocator, quote.text);
             try blocks.append(allocator, block);
@@ -214,15 +239,16 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
         }
 
         if (isHorizontalRule(line)) {
-            try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+            try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
             try blocks.append(allocator, .{ .kind = .horizontal_rule });
             line_start = next_start;
             continue;
         }
 
+        if (paragraph_lines.items.len == 0) paragraph_start = line_number;
         try paragraph_lines.append(allocator, line);
-        if (!options.story_mode) {
-            try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+        if (!options.story_mode and !options.document_mode) {
+            try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
         }
         line_start = next_start;
     }
@@ -231,7 +257,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, input: []const u8, options: Pa
         allocator.free(code_language.?);
     }
 
-    try flushParagraph(allocator, &blocks, &paragraph_lines, options);
+    try flushParagraph(allocator, &blocks, &paragraph_lines, options, paragraph_start);
     return blocks;
 }
 
@@ -595,6 +621,7 @@ fn flushParagraph(
     blocks: *std.ArrayList(DisplayBlock),
     paragraph_lines: *std.ArrayList([]const u8),
     options: ParseOptions,
+    paragraph_start: usize,
 ) !void {
     if (paragraph_lines.items.len == 0) return;
 
@@ -616,6 +643,7 @@ fn flushParagraph(
         }
 
         var block = DisplayBlock{ .kind = .paragraph };
+        if (options.document_mode) block.source = .{ .first = paragraph_start, .last = paragraph_start + paragraph_lines.items.len - 1 };
         block.spans = try parseInlineSpans(allocator, joined.items);
         try blocks.append(allocator, block);
     }

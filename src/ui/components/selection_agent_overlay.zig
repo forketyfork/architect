@@ -169,6 +169,7 @@ pub const SelectionAgentOverlayComponent = struct {
     visible: bool = false,
     agent_dropdown: dropdown_menu.DropdownMenu,
     source_session_id: usize = 0,
+    document_review_id: ?u64 = null,
     selected_text: ?[]const u8 = null,
     prompt: text_edit.TextInput = .{
         .separators = text_edit.prose_separators,
@@ -223,6 +224,7 @@ pub const SelectionAgentOverlayComponent = struct {
         self.invalidateContextPreview();
         self.selected_text = selected_text;
         self.source_session_id = session_id;
+        self.document_review_id = null;
         self.agent_dropdown.selected = 0;
         self.agent_dropdown.close();
         self.prompt.clear();
@@ -235,6 +237,11 @@ pub const SelectionAgentOverlayComponent = struct {
         self.context_scrollbar.hideNow();
         self.visible = true;
         self.guard.markTransition();
+    }
+
+    pub fn openDocumentReview(self: *SelectionAgentOverlayComponent, feedback: []const u8, session_id: usize, review_id: u64, now_ms: i64) void {
+        self.open(feedback, session_id, now_ms);
+        self.document_review_id = review_id;
     }
 
     pub fn destroy(self: *SelectionAgentOverlayComponent, renderer: *c.SDL_Renderer) void {
@@ -440,6 +447,7 @@ pub const SelectionAgentOverlayComponent = struct {
         };
         actions.append(.{ .LaunchAgentWithContext = .{
             .session_id = self.source_session_id,
+            .document_review_id = self.document_review_id,
             .agent_command = agent_command,
             .prompt = prompt,
         } }) catch |err| {
@@ -1229,4 +1237,36 @@ test "text input while the agent dropdown is open does not leak into the prompt"
     try std.testing.expect(SelectionAgentOverlayComponent.handleEvent(&component, &host, &text_event, &actions));
     try std.testing.expect(component.prompt.isEmpty());
     try std.testing.expect(component.agent_dropdown.open);
+}
+
+test "document review chooser only forwards the review ID on a confirmed review launch" {
+    const allocator = std.testing.allocator;
+    const chooser = try SelectionAgentOverlayComponent.init(allocator);
+    defer chooser.destroy(undefined);
+    var actions = types.UiActionQueue.init(allocator);
+    defer actions.deinit();
+
+    chooser.openDocumentReview(try allocator.dupe(u8, "feedback"), 5, 37, 0);
+    chooser.close();
+    try std.testing.expect(actions.pop() == null);
+
+    chooser.openDocumentReview(try allocator.dupe(u8, "feedback"), 5, 37, 1);
+    chooser.queueLaunch(&actions);
+    const review: types.LaunchAgentWithContextAction = switch (actions.pop() orelse return error.MissingLaunch) {
+        .LaunchAgentWithContext => |launch| launch,
+        else => return error.UnexpectedAction,
+    };
+    defer allocator.free(review.agent_command);
+    defer allocator.free(review.prompt);
+    try std.testing.expectEqual(@as(?u64, 37), review.document_review_id);
+
+    chooser.open(try allocator.dupe(u8, "ordinary selection"), 5, 2);
+    chooser.queueLaunch(&actions);
+    const selection: types.LaunchAgentWithContextAction = switch (actions.pop() orelse return error.MissingLaunch) {
+        .LaunchAgentWithContext => |launch| launch,
+        else => return error.UnexpectedAction,
+    };
+    defer allocator.free(selection.agent_command);
+    defer allocator.free(selection.prompt);
+    try std.testing.expectEqual(@as(?u64, null), selection.document_review_id);
 }

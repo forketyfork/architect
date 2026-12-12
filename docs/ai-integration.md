@@ -329,6 +329,8 @@ architect notify awaiting_approval
 architect notify done
 ```
 
+To ask for inline review of a plan or draft, run `architect review path/to/plan.md` from the agent's session. The helper resolves the path relative to its working directory. Comments refer to the displayed file snapshot, using one-based, inclusive source ranges such as `plan.md:12-14`. The user chooses when to submit them. Keep the receiving session available until the review finishes.
+
 On macOS zsh login shells, `/etc/zprofile` resets `PATH` via `path_helper`. Architect
 adds wrapper files at `~/.cache/architect/zsh/.zshenv`, `.zprofile`, `.zshrc`, and `.zlogin`
 that source your original dotfiles, prepend the Architect command directory, and install

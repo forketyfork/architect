@@ -21,6 +21,7 @@ short throwaway HOME and run this script with the same HOME:
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -354,6 +355,10 @@ def run_checks(client, args, workdir, cleanup):
         "story overlay with a missing file",
         lambda: client.call("show_overlay", instance_id=instance, overlay="story", path=story_path + ".missing"),
     )
+
+    client.call("send_input", instance_id=instance, session_id=first, text=f"architect review {shlex.quote(story_path)}")
+    poll("the shell helper opens a document review", lambda: client.call("get_state", instance_id=instance)["overlays"]["diff"])
+    client.call("hide_overlay", instance_id=instance, overlay="diff")
 
     print("clear, restart, terminate")
     client.call("clear_session", instance_id=instance, session_id=first)

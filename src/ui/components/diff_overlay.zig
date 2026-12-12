@@ -10,6 +10,8 @@ const easing = @import("../../anim/easing.zig");
 const FullscreenOverlay = @import("fullscreen_overlay.zig").FullscreenOverlay;
 const session_state = @import("../../session/state.zig");
 const scrollbar = @import("scrollbar.zig");
+const markdown = @import("markdown_parser.zig");
+const markdown_renderer = @import("markdown_renderer.zig");
 const comment_layout = @import("diff_comment_layout.zig");
 const dropdown_menu = @import("dropdown_menu.zig");
 const button = @import("button.zig");
@@ -44,6 +46,7 @@ const DisplayRowKind = enum {
     file_header,
     hunk_header,
     diff_line,
+    document_line,
     message,
 };
 
@@ -54,11 +57,13 @@ const DisplayRow = struct {
     line_index: ?usize = null,
     message: ?[]u8 = null,
     text_byte_offset: usize = 0,
+    source: ?markdown.SourceRange = null,
 };
 
 const CommentKey = struct {
     file_path: []const u8,
     line_number: usize,
+    last_line: ?usize = null,
 };
 
 const DiffComment = struct {
@@ -116,11 +121,13 @@ const TextTex = text_render.TextTex;
 const Cache = struct {
     ui_scale: f32,
     font_generation: u64,
+    window_width: c_int,
     line_height: c_int,
     title: TextTex,
     /// Valid until `font_generation` changes, which also invalidates this cache.
     mono_font: *c.TTF_Font,
     bold_font: *c.TTF_Font,
+    emoji_font: ?*c.TTF_Font,
     /// One slot per display row, built the first time the row is drawn: a large
     /// diff shows a few dozen rows, and rendering every row up front made it
     /// slow to open.
@@ -131,6 +138,19 @@ const GitResult = struct {
     stdout: []u8,
     stderr: []u8,
     term: proc.Term,
+};
+
+const Document = struct {
+    path: []u8,
+    source_session_id: usize,
+    blocks: std.ArrayList(markdown.DisplayBlock),
+    lines: std.ArrayList(markdown_renderer.RenderLine),
+
+    fn deinit(self: *Document, allocator: std.mem.Allocator) void {
+        markdown.freeBlocks(allocator, &self.blocks);
+        markdown_renderer.freeLines(allocator, &self.lines);
+        allocator.free(self.path);
+    }
 };
 
 pub const DiffOverlayComponent = struct {
@@ -144,6 +164,9 @@ pub const DiffOverlayComponent = struct {
     display_rows: std.ArrayList(DisplayRow) = .empty,
     cache: ?*Cache = null,
     last_repo_root: ?[]u8 = null,
+    document: ?Document = null,
+    document_review_id: u64 = 0,
+    document_send_pending: bool = false,
 
     hovered_file: ?usize = null,
 
@@ -242,6 +265,64 @@ pub const DiffOverlayComponent = struct {
         const result = self.loadDiff(cwd);
         if (result == .opened) self.overlay.show(now_ms);
         return result;
+    }
+
+    /// Load and lay out the snapshot before replacing any open review.
+    pub fn showDocument(self: *DiffOverlayComponent, path: []const u8, session_id: usize, now_ms: i64) !void {
+        if (!std.fs.path.isAbsolute(path)) return error.RelativePath;
+        if (self.reviewInProgress())
+            return error.ReviewInProgress;
+        if (std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidDocumentPath;
+        // A socket client can supply a FIFO directly. Open without waiting for a
+        // writer, and check the same descriptor that supplies the snapshot.
+        const path_z = try std.posix.toPosixPath(path);
+        const fd = std.c.open(&path_z, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true }, @as(std.c.mode_t, 0));
+        if (fd < 0) return error.UnreadableDocument;
+        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = true } };
+        defer file.close(self.io);
+        const stat = try file.stat(self.io);
+        if (stat.kind != .file) return error.NotRegularFile;
+        if (stat.size > max_output_bytes) return error.StreamTooLong;
+        var reader = file.reader(self.io, &.{});
+        const text = try reader.interface.allocRemaining(self.allocator, .limited(max_output_bytes));
+        defer self.allocator.free(text);
+        if (!std.unicode.utf8ValidateSlice(text) or std.mem.indexOfScalar(u8, text, 0) != null) return error.InvalidDocument;
+        var blocks = try markdown.parseDocument(self.allocator, text);
+        errdefer markdown.freeBlocks(self.allocator, &blocks);
+        var lines = try markdown_renderer.buildLines(self.allocator, blocks.items, if (self.wrap_cols == 0) 100 else self.wrap_cols);
+        errdefer markdown_renderer.freeLines(self.allocator, &lines);
+        if (lines.items.len == 0) return error.EmptyDocument;
+        try self.display_rows.ensureTotalCapacity(self.allocator, lines.items.len);
+        const owned_path = try self.allocator.dupe(u8, path);
+        self.saveCommentsOfShownDiff();
+        self.clearContent();
+        self.document_review_id += 1;
+        self.document = .{ .path = owned_path, .source_session_id = session_id, .blocks = blocks, .lines = lines };
+        self.appendDocumentRows(lines.items);
+        self.overlay.show(now_ms);
+    }
+
+    fn appendDocumentRows(self: *DiffOverlayComponent, lines: []const markdown_renderer.RenderLine) void {
+        for (lines, 0..) |line, idx|
+            self.display_rows.appendAssumeCapacity(.{ .kind = .document_line, .line_index = idx, .source = line.source });
+    }
+
+    pub fn reviewInProgress(self: *const DiffOverlayComponent) bool {
+        return self.isShown() and (self.hasUnsentComments() or self.editing != null);
+    }
+
+    pub fn canSendReview(self: *const DiffOverlayComponent, review_id: u64) bool {
+        return self.isShown() and self.document != null and self.document_review_id == review_id and !self.document_send_pending;
+    }
+
+    pub fn finishReviewSend(self: *DiffOverlayComponent, review_id: u64, delivered: bool, now: i64) void {
+        if (self.document_review_id != review_id or !self.document_send_pending) return;
+        self.document_send_pending = false;
+        if (delivered and self.isShown()) self.hide(now);
+    }
+
+    pub fn documentSessionId(self: *const DiffOverlayComponent) ?usize {
+        return if (self.document) |doc| doc.source_session_id else null;
     }
 
     pub fn hide(self: *DiffOverlayComponent, now_ms: i64) void {
@@ -727,6 +808,9 @@ pub const DiffOverlayComponent = struct {
     fn clearContent(self: *DiffOverlayComponent) void {
         self.destroyCache();
         self.clearDisplayRows();
+        if (self.document) |*doc| doc.deinit(self.allocator);
+        self.document = null;
+        self.document_send_pending = false;
         for (self.files.items) |*file| {
             for (file.hunks.items) |*hunk| {
                 hunk.lines.deinit(self.allocator);
@@ -779,6 +863,27 @@ pub const DiffOverlayComponent = struct {
     }
 
     fn rebuildDisplayRows(self: *DiffOverlayComponent) void {
+        if (self.document) |*doc| {
+            var lines = markdown_renderer.buildLines(self.allocator, doc.blocks.items, self.wrap_cols) catch |err| {
+                log.warn("failed to reflow document review: {}", .{err});
+                return;
+            };
+            self.display_rows.ensureTotalCapacity(self.allocator, lines.items.len) catch |err| {
+                markdown_renderer.freeLines(self.allocator, &lines);
+                log.warn("failed to resize document review: {}", .{err});
+                return;
+            };
+            self.destroyCache();
+            self.clearDisplayRows();
+            markdown_renderer.freeLines(self.allocator, &doc.lines);
+            doc.lines = lines;
+            self.appendDocumentRows(doc.lines.items);
+            if (self.editing) |*ed| {
+                ed.target_display_row = self.documentCommentRow(ed.key.line_number) orelse ed.target_display_row;
+                self.comment_anim_row = ed.target_display_row;
+            }
+            return;
+        }
         self.destroyCache();
         self.clearDisplayRows();
         self.hovered_file = null;
@@ -1221,7 +1326,7 @@ pub const DiffOverlayComponent = struct {
 
         // During close animation, consume all input events to prevent
         // key repeats (e.g. Escape) from leaking to the terminal.
-        if (self.overlay.animation_state == .closing) {
+        if (self.overlay.animation_state == .closing or self.document_send_pending) {
             return switch (event.type) {
                 c.SDL_EVENT_KEY_DOWN, c.SDL_EVENT_KEY_UP, c.SDL_EVENT_TEXT_INPUT, c.SDL_EVENT_TEXT_EDITING, c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP, c.SDL_EVENT_MOUSE_WHEEL, c.SDL_EVENT_MOUSE_MOTION => true,
                 else => false,
@@ -1332,7 +1437,9 @@ pub const DiffOverlayComponent = struct {
                 if (self.hasUnsentComments()) {
                     const sb = sendButtonRect(host, FullscreenOverlay.overlayRect(host));
                     if (geom.containsPoint(sb, mouse_x, mouse_y)) {
-                        if (host.focused_has_foreground_process) {
+                        if (self.document) |doc| {
+                            actions.append(.{ .SendDocumentReview = doc.source_session_id }) catch |err| log.warn("failed to queue document review: {}", .{err});
+                        } else if (host.focused_has_foreground_process) {
                             self.sendCommentsToAgent(host, actions, null);
                         } else {
                             self.agent_dropdown.openMenu();
@@ -1400,7 +1507,7 @@ pub const DiffOverlayComponent = struct {
                                         self.rebuildDisplayRows();
                                         self.resolveCommentPositions();
                                     }
-                                } else if (row.kind == .diff_line and row.text_byte_offset == 0) {
+                                } else if ((row.kind == .diff_line and row.text_byte_offset == 0) or row.kind == .document_line) {
                                     self.openCommentForRow(row_idx, host.now_ms);
                                 }
                             },
@@ -1511,7 +1618,7 @@ pub const DiffOverlayComponent = struct {
                                     if (row.kind == .file_header) {
                                         self.hovered_file = row.file_index;
                                         want_cursor = .pointer;
-                                    } else if (row.kind == .diff_line and row.text_byte_offset == 0) {
+                                    } else if ((row.kind == .diff_line and row.text_byte_offset == 0) or row.kind == .document_line) {
                                         want_cursor = .pointer;
                                     }
                                 }
@@ -1724,7 +1831,7 @@ pub const DiffOverlayComponent = struct {
         const generation = font_cache.generation;
 
         if (self.cache) |existing| {
-            if (existing.ui_scale == host.ui_scale and existing.font_generation == generation) {
+            if (existing.ui_scale == host.ui_scale and existing.font_generation == generation and existing.window_width == host.window_w) {
                 return existing;
             }
         }
@@ -1765,10 +1872,12 @@ pub const DiffOverlayComponent = struct {
         cache.* = .{
             .ui_scale = host.ui_scale,
             .font_generation = generation,
+            .window_width = host.window_w,
             .line_height = line_height_scaled,
             .title = title_tex,
             .mono_font = mono_font,
             .bold_font = bold_font,
+            .emoji_font = line_fonts.emoji,
             .lines = line_textures,
         };
         self.cache = cache;
@@ -1776,6 +1885,7 @@ pub const DiffOverlayComponent = struct {
     }
 
     fn buildTitleText(self: *DiffOverlayComponent) ![]const u8 {
+        if (self.document) |doc| return self.allocator.print("Review - {s}", .{std.fs.path.basename(doc.path)});
         const prefix = "Git Diff";
         const repo_root = self.last_repo_root orelse return self.allocator.dupe(u8, prefix);
         const base = std.fs.path.basename(repo_root);
@@ -1822,6 +1932,7 @@ pub const DiffOverlayComponent = struct {
         host: *const types.UiHost,
         mono_font: *c.TTF_Font,
         bold_font: *c.TTF_Font,
+        emoji_font: ?*c.TTF_Font,
         row: DisplayRow,
     ) !LineTexture {
         var segments = try std.ArrayList(SegmentTexture).initCapacity(self.allocator, 4);
@@ -1849,6 +1960,27 @@ pub const DiffOverlayComponent = struct {
         };
 
         switch (row.kind) {
+            .document_line => {
+                const doc = self.document orelse return error.MissingDocument;
+                const idx = row.line_index orelse return error.MissingDocumentLine;
+                const line = doc.lines.items[idx];
+                const source = row.source orelse return error.MissingSourceRange;
+                if (idx == 0 or !std.meta.eql(doc.lines.items[idx - 1].source, row.source)) {
+                    var number: [32]u8 = undefined;
+                    const label = try std.fmt.bufPrint(&number, "{d}", .{source.first});
+                    try self.appendSegmentTexture(&segments, renderer, mono_font, label, dim_color, .line_number_new, scaled_padding);
+                }
+                var x = scaled_gutter_w + scaled_padding;
+                for (line.runs) |run| {
+                    if (run.text.len == 0) continue;
+                    const font = if (line.heading_level > 0 or run.style == .bold) bold_font else mono_font;
+                    const color = if (run.style == .link or run.style == .code) host.theme.accent else fg;
+                    const tex = try self.makeTextTextureEmoji(renderer, .{ .text = font, .emoji = emoji_font }, run.text, color);
+                    errdefer c.SDL_DestroyTexture(tex.tex);
+                    try segments.append(self.allocator, .{ .kind = .line_text, .tex = tex.tex, .w = tex.w, .h = tex.h, .x_offset = x });
+                    x += tex.w;
+                }
+            },
             .file_header => {
                 const file_idx = row.file_index orelse return LineTexture{ .segments = &.{} };
                 const file = &self.files.items[file_idx];
@@ -2026,7 +2158,7 @@ pub const DiffOverlayComponent = struct {
     /// logged once rather than on every frame the row stays visible.
     fn lineTexture(self: *DiffOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, cache: *Cache, row_index: usize) LineTexture {
         if (cache.lines[row_index]) |built| return built;
-        const built = self.buildLineTexture(renderer, host, cache.mono_font, cache.bold_font, self.display_rows.items[row_index]) catch |err| blk: {
+        const built = self.buildLineTexture(renderer, host, cache.mono_font, cache.bold_font, cache.emoji_font, self.display_rows.items[row_index]) catch |err| blk: {
             log.warn("failed to build diff line texture: {}", .{err});
             break :blk LineTexture{ .segments = &.{} };
         };
@@ -2103,6 +2235,7 @@ pub const DiffOverlayComponent = struct {
             if (y_pos > content_top + content_h) break;
 
             switch (row.kind) {
+                .document_line => {},
                 .file_header => {
                     if (row.file_index) |file_idx| {
                         _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
@@ -2367,6 +2500,11 @@ pub const DiffOverlayComponent = struct {
     fn commentKeyForRow(self: *DiffOverlayComponent, row_index: usize) ?CommentKey {
         if (row_index >= self.display_rows.items.len) return null;
         const row = self.display_rows.items[row_index];
+        if (row.kind == .document_line) {
+            const doc = self.document orelse return null;
+            const source = row.source orelse return null;
+            return .{ .file_path = self.allocator.dupe(u8, doc.path) catch return null, .line_number = source.first, .last_line = source.last };
+        }
         if (row.kind != .diff_line) return null;
         if (row.text_byte_offset != 0) return null;
 
@@ -2403,8 +2541,19 @@ pub const DiffOverlayComponent = struct {
         return null;
     }
 
+    fn documentCommentRow(self: *const DiffOverlayComponent, source_line: usize) ?usize {
+        var last: ?usize = null;
+        for (self.display_rows.items, 0..) |row, i| {
+            const source = row.source orelse continue;
+            if (source.first > source_line) break;
+            if (source.first == source_line) last = i;
+        }
+        return last;
+    }
+
     fn lastWrappedRowForLine(self: *DiffOverlayComponent, row_index: usize) usize {
         const row = self.display_rows.items[row_index];
+        if (row.source) |source| return self.documentCommentRow(source.first) orelse row_index;
         if (row.kind != .diff_line) return row_index;
         const fi = row.file_index orelse return row_index;
         const hi = row.hunk_index orelse return row_index;
@@ -2488,7 +2637,7 @@ pub const DiffOverlayComponent = struct {
             self.allocator.free(file_path);
         } else {
             self.comments.append(self.allocator, DiffComment{
-                .key = .{ .file_path = file_path, .line_number = ed.key.line_number },
+                .key = .{ .file_path = file_path, .line_number = ed.key.line_number, .last_line = ed.key.last_line },
                 .text = text,
                 .sent = false,
                 .display_row_index = anim_row,
@@ -2529,7 +2678,7 @@ pub const DiffOverlayComponent = struct {
         if (cursor) |cur| _ = c.SDL_SetCursor(cur);
     }
 
-    fn hasUnsentComments(self: *DiffOverlayComponent) bool {
+    fn hasUnsentComments(self: *const DiffOverlayComponent) bool {
         for (self.comments.items) |comment| {
             if (!comment.sent) return true;
         }
@@ -2540,6 +2689,10 @@ pub const DiffOverlayComponent = struct {
         for (self.comments.items) |*comment| {
             comment.display_row_index = null;
             if (comment.sent) continue;
+            if (self.document != null) {
+                comment.display_row_index = self.documentCommentRow(comment.key.line_number);
+                continue;
+            }
 
             for (self.display_rows.items, 0..) |row, i| {
                 if (row.kind != .diff_line) continue;
@@ -2648,8 +2801,9 @@ pub const DiffOverlayComponent = struct {
         return .{ .other = {} };
     }
 
-    fn formatCommentsForAgent(self: *DiffOverlayComponent) ?[]const u8 {
+    pub fn formatCommentsForAgent(self: *DiffOverlayComponent) ?[]const u8 {
         var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(self.allocator);
         var first = true;
         for (self.comments.items) |comment| {
             if (comment.sent) continue;
@@ -2661,6 +2815,13 @@ pub const DiffOverlayComponent = struct {
             var num_buf: [20]u8 = undefined;
             const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{comment.key.line_number}) catch return null;
             buf.appendSlice(self.allocator, num_str) catch return null;
+            if (comment.key.last_line) |last| {
+                if (last != comment.key.line_number) {
+                    buf.append(self.allocator, '-') catch return null;
+                    const end = std.fmt.bufPrint(&num_buf, "{d}", .{last}) catch return null;
+                    buf.appendSlice(self.allocator, end) catch return null;
+                }
+            }
             buf.appendSlice(self.allocator, ": ") catch return null;
             buf.appendSlice(self.allocator, comment.text) catch return null;
             first = false;
@@ -3820,4 +3981,94 @@ test "a diff that cannot be shown does not open a closed overlay" {
     try std.testing.expect(!component.isShown());
     try std.testing.expectEqual(DiffOverlayComponent.ShowResult.not_a_repo, component.show(null, 0));
     try std.testing.expect(!component.isShown());
+}
+
+test "document review edits and batches source ranges in the originating session" {
+    const allocator = std.testing.allocator;
+    var dir = std.testing.tmpDir(.{});
+    defer dir.cleanup();
+    try dir.dir.writeFile(std.testing.io, .{ .sub_path = "plan.md", .data = "# Plan\n\nFirst long paragraph to wrap\nover more than one line.\n\nLast thought." });
+    const path = try dir.dir.realPathFileAlloc(std.testing.io, "plan.md", allocator);
+    defer allocator.free(path);
+    var component = DiffOverlayComponent{
+        .allocator = allocator,
+        .io = std.testing.io,
+        .agent_dropdown = dropdown_menu.DropdownMenu.init(allocator),
+        .wrap_cols = 20,
+    };
+    defer deinitTestOverlay(&component);
+    try std.testing.expectError(error.NotRegularFile, component.showDocument("/dev/null", 42, 0));
+    try component.showDocument(path, 42, 0);
+    const row = component.documentCommentRow(3) orelse return error.MissingParagraph;
+    component.openCommentForRow(row, 1);
+    try std.testing.expect(component.editing.?.input.insert(allocator, "First note", 1));
+    component.submitComment(2);
+    try std.testing.expectError(error.ReviewInProgress, component.showDocument(path, 99, 2));
+    component.wrap_cols = 120;
+    component.rebuildDisplayRows();
+    component.resolveCommentPositions();
+    const reflowed = component.documentCommentRow(3) orelse return error.MissingParagraph;
+    try std.testing.expect(reflowed < row);
+    try std.testing.expectEqual(reflowed, component.comments.items[0].display_row_index.?);
+    component.openCommentForRow(reflowed, 3);
+    try std.testing.expectEqualStrings("First note", component.editing.?.input.text());
+    const editor = if (component.editing) |*ed| ed else return error.MissingEditor;
+    editor.input.clear();
+    try std.testing.expect(component.editing.?.input.insert(allocator, "Clarify this.\nAdd an example.", 3));
+    component.submitComment(4);
+    component.openCommentForRow(component.documentCommentRow(6) orelse return error.MissingParagraph, 5);
+    try std.testing.expect(component.editing.?.input.insert(allocator, "Good.", 5));
+    component.submitComment(6);
+    const feedback = component.formatCommentsForAgent() orelse return error.MissingFeedback;
+    defer allocator.free(feedback);
+    const expected = try allocator.print("{s}:3-4: Clarify this.\nAdd an example.\n\n{s}:6: Good.\n", .{ path, path });
+    defer allocator.free(expected);
+    try std.testing.expectEqualStrings(expected, feedback);
+
+    var host = testUiHost();
+    host.focused_session = 1;
+    component.overlay.animation_state = .open;
+    const send_button = DiffOverlayComponent.sendButtonRect(&host, FullscreenOverlay.overlayRect(&host));
+    var click = std.mem.zeroes(c.SDL_Event);
+    click.type = c.SDL_EVENT_MOUSE_BUTTON_DOWN;
+    click.button.button = c.SDL_BUTTON_LEFT;
+    click.button.x = @floatFromInt(send_button.x + 1);
+    click.button.y = @floatFromInt(send_button.y + 1);
+    var actions = types.UiActionQueue.init(allocator);
+    defer actions.deinit();
+    try std.testing.expect(DiffOverlayComponent.handleEventFn(&component, &host, &click, &actions));
+    try std.testing.expectEqual(@as(usize, 42), actions.pop().?.SendDocumentReview);
+
+    const review_id = component.document_review_id;
+    component.document_send_pending = true;
+    try std.testing.expect(DiffOverlayComponent.handleEventFn(&component, &host, &click, &actions));
+    try std.testing.expect(actions.pop() == null);
+    component.finishReviewSend(review_id, false, 6);
+    try std.testing.expect(component.canSendReview(review_id));
+    try std.testing.expect(component.hasUnsentComments());
+    component.document_send_pending = true;
+    component.finishReviewSend(review_id + 1, true, 7);
+    try std.testing.expect(component.isShown());
+    component.finishReviewSend(review_id, true, 8);
+    try std.testing.expect(!component.isShown());
+}
+
+test "a document notification preserves an unfinished git diff comment" {
+    const allocator = std.testing.allocator;
+    var component = DiffOverlayComponent{
+        .allocator = allocator,
+        .io = std.testing.io,
+        .overlay = .{ .visible = true, .animation_state = .open },
+        .agent_dropdown = dropdown_menu.DropdownMenu.init(allocator),
+        .editing = .{
+            .target_display_row = 0,
+            .key = .{ .file_path = try allocator.dupe(u8, "existing.zig"), .line_number = 9 },
+            .input = newCommentInput(),
+            .existing_index = null,
+        },
+    };
+    defer deinitTestOverlay(&component);
+    try std.testing.expect(component.editing.?.input.insert(allocator, "Unsaved draft", 0));
+    try std.testing.expectError(error.ReviewInProgress, component.showDocument("/another.md", 7, 0));
+    try std.testing.expectEqualStrings("Unsaved draft", component.editing.?.input.text());
 }

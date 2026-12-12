@@ -30,6 +30,7 @@ pub const TableCell = struct {
 };
 
 pub const RenderLine = struct {
+    source: ?parser.SourceRange = null,
     kind: LineKind,
     heading_level: u8 = 0,
     quote_depth: u8 = 0,
@@ -51,6 +52,7 @@ pub fn buildLines(
     const effective_wrap = @max(@as(usize, 20), wrap_cols);
 
     for (blocks) |block| {
+        const first_line = lines.items.len;
         switch (block.kind) {
             .blank => {
                 try lines.append(allocator, .{
@@ -219,6 +221,7 @@ pub fn buildLines(
                 );
             },
         }
+        for (lines.items[first_line..]) |*line| line.source = block.source;
     }
 
     return lines;
@@ -747,5 +750,47 @@ test "renderer splits a long token into full-width chunks" {
     try std.testing.expectEqual(@as(usize, 10), lines.items.len);
     for (lines.items) |line| {
         try std.testing.expectEqual(@as(usize, 20), try std.unicode.utf8CountCodepoints(line.plain_text));
+    }
+}
+
+test "document review ranges survive paragraph wrapping, hidden fences, tables and CRLF" {
+    const allocator = std.testing.allocator;
+    const source =
+        "# First\r\n\r\nRepeated paragraph text\r\ncontinues on its second line.\r\n\r\n" ++
+        "```zig\r\nconst x = 1;\r\n```\r\n" ++
+        "| Column |\r\n| --- |\r\n| Value |\r\n\r\n" ++
+        "Repeated paragraph text\r\ncontinues on its second line.";
+    var blocks = try parser.parseDocument(allocator, source);
+    defer parser.freeBlocks(allocator, &blocks);
+    for ([_]usize{ 20, 120 }) |width| {
+        var lines = try buildLines(allocator, blocks.items, width);
+        defer freeLines(allocator, &lines);
+        var first_paragraph_rows: usize = 0;
+        var last_paragraph_rows: usize = 0;
+        var table_row: usize = 9;
+        var saw_code = false;
+        for (lines.items) |line| {
+            const range = line.source orelse return error.MissingRange;
+            if (range.first == 3) {
+                try std.testing.expectEqual(@as(usize, 4), range.last);
+                first_paragraph_rows += 1;
+            }
+            if (range.first == 13) {
+                try std.testing.expectEqual(@as(usize, 14), range.last);
+                last_paragraph_rows += 1;
+            }
+            if (line.kind == .code) {
+                try std.testing.expectEqual(parser.SourceRange{ .first = 7, .last = 7 }, range);
+                saw_code = true;
+            }
+            if (line.kind == .table) {
+                try std.testing.expectEqual(parser.SourceRange{ .first = table_row, .last = table_row }, range);
+                table_row += 1;
+            }
+        }
+        try std.testing.expect(saw_code);
+        try std.testing.expectEqual(@as(usize, 12), table_row);
+        try std.testing.expectEqual(first_paragraph_rows, last_paragraph_rows);
+        try std.testing.expect(if (width == 20) first_paragraph_rows > 1 else first_paragraph_rows == 1);
     }
 }

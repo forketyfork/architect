@@ -151,7 +151,7 @@ const architect_command_script =
     \\        print("Usage: architect notify <state|json>", file=sys.stderr)
     \\        print("       architect notify  (reads stdin)", file=sys.stderr)
     \\        print("       architect hook claude|codex|gemini", file=sys.stderr)
-    \\        print("       architect story <filename>", file=sys.stderr)
+    \\        print("       architect story|review <filename>", file=sys.stderr)
     \\
     \\def timestamp_suffix() -> str:
     \\    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -479,9 +479,9 @@ const architect_command_script =
     \\            return install_gemini()
     \\        print_usage()
     \\        return 1
-    \\    if cmd == "story":
+    \\    if cmd in ("story", "review"):
     \\        if len(sys.argv) < 3:
-    \\            print("Usage: architect story <filename>", file=sys.stderr)
+    \\            print(f"Usage: architect {cmd} <filename>", file=sys.stderr)
     \\            return 1
     \\        path = os.path.abspath(sys.argv[2])
     \\        if not os.path.isfile(path):
@@ -494,7 +494,7 @@ const architect_command_script =
     \\            return 1
     \\        message = json.dumps({
     \\            "session": int(session_id),
-    \\            "type": "story",
+    \\            "type": cmd,
     \\            "path": path
     \\        }) + "\n"
     \\        try:

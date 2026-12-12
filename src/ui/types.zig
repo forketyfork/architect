@@ -65,6 +65,7 @@ pub const UiAction = union(enum) {
     OpenSelectionAgent: OpenSelectionAgentAction,
     LaunchAgentWithContext: LaunchAgentWithContextAction,
     SendDiffComments: SendDiffCommentsAction,
+    SendDocumentReview: usize, // Stable ID of the terminal that opened the review.
     OpenStory: OpenStoryAction,
     CheckoutPullRequest: CheckoutPullRequestAction,
 };
@@ -78,6 +79,7 @@ pub const OpenSelectionAgentAction = struct {
 };
 
 pub const LaunchAgentWithContextAction = struct {
+    document_review_id: ?u64 = null,
     /// Stable `SessionState.id`, not a slot index — resolved via `findSessionIndexById`
     /// so the target survives grid reindexing between when this is queued and handled.
     session_id: usize,
