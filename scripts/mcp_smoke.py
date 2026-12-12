@@ -314,7 +314,8 @@ def run_checks(client, args, workdir, cleanup):
     check(body not in screen(second)["text"], "sending mail leaves the terminal composer alone")
     check(before == session_info(second)["state_seq"], "sending mail leaves agent state alone")
     # Run the installed receiver the way Claude does, with this shell's session identity.
-    run(second, "architect mailbox-hook UserPromptSubmit", body)
+    # The hook prints one long JSON line that a narrow terminal wraps mid-body; grep -o isolates the body, and the bracket keeps the typed command from matching.
+    run(second, "architect mailbox-hook UserPromptSubmit | grep -o 'smoke-review-[n]ote'", body)
     poll("hook acknowledges delivered feedback", lambda: not client.call("read_mailbox", **target)["messages"])
     client.call("ack_mail", **target, through=sent["seq"])
     expect_error("invalid_request", "future acknowledgement", lambda: client.call("ack_mail", **target, through=sent["seq"] + 1))
