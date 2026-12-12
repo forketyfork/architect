@@ -444,6 +444,10 @@ app/control.zig (client side)
 Control socket listener thread in the running app
     | wait_for_session: answered from the agent-state board, parked until it
     |                   matches, times out, or the session exits
+    | pick: park one socket with a stable completion and wake the UI.
+    |       The main thread owns the prompt and choices until the picker
+    |       selects an index, cancels, loses its client, or the app quits.
+    |       Completing the request wakes the listener to return the result.
     | other ops: queue PendingRequest, post SDL wake event, block on its Completion
     v
 app/runtime.zig main loop: handleControlRequest

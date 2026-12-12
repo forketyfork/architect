@@ -1,3 +1,4 @@
+pub const Picker = @import("components/picker.zig").Picker;
 pub const UiRoot = @import("root.zig").UiRoot;
 pub const UiComponent = @import("component.zig").UiComponent;
 pub const UiHost = @import("types.zig").UiHost;

@@ -984,6 +984,8 @@ fn handleExternalSpawnRequest(
 /// App state beyond the session grid that control requests read or change.
 /// Built once per frame next to `SpawnSessionContext`.
 const ControlHost = struct {
+    picker: *ui_mod.Picker,
+    pending_pick: *?control.PendingRequest,
     ui: *ui_mod.UiRoot,
     diff_overlay: *ui_mod.diff_overlay.DiffOverlayComponent,
     reader_overlay: *ui_mod.reader_overlay.ReaderOverlayComponent,
@@ -1542,6 +1544,18 @@ fn handleQuitControlRequest(
     completion.succeed(context.allocator, context.io, control.QuitResult, .{ .instance_id = context.instance_id });
 }
 
+fn finishPick(allocator: std.mem.Allocator, io: std.Io, instance_id: []const u8, slot: *?control.PendingRequest, selected: ?usize) void {
+    var pending = slot.* orelse return;
+    slot.* = null;
+    defer pending.request.deinit(allocator);
+    const pick = &pending.request.pick;
+    pending.completion.succeed(allocator, io, control.PickResult, .{
+        .instance_id = instance_id,
+        .id = if (selected) |i| pick.ids[i] else null,
+        .status = if (selected != null) .selected else .cancelled,
+    });
+}
+
 /// Runs the main-thread half of a control request. Terminations are deferred
 /// to `terminations` so they run after this frame's UI actions, whose slot
 /// indices a grid compaction would otherwise invalidate.
@@ -1556,6 +1570,20 @@ fn handleControlRequest(
     const interaction = context.session_interaction_component;
     const completion = pending.completion;
     switch (pending.request) {
+        .pick => |pick| {
+            if (host.pending_pick.* != null) {
+                completion.fail(io, .picker_busy, "another picker is open");
+            } else {
+                host.picker.show(pick.prompt, pick.labels, context.now) catch |err| {
+                    log.warn("failed to open picker: {}", .{err});
+                    completion.fail(io, .internal_error, "failed to open picker");
+                    pending.request.deinit(allocator);
+                    return;
+                };
+                host.pending_pick.* = pending.*;
+                return;
+            }
+        },
         .spawn_session => |*spawn| handleExternalSpawnRequest(context, spawn, completion),
         .list_sessions => agent_control.listSessions(
             allocator,
@@ -2766,6 +2794,12 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     try ui.register(recent_folders_component);
     recent_folders_comp_ptr.setFolders(persistence.getRecentFolders());
 
+    var picker = ui_mod.Picker.init(allocator);
+    defer picker.deinit();
+    try ui.register(picker.component());
+    var pending_pick: ?control.PendingRequest = null;
+    defer finishPick(allocator, io, control_instance_id.slice(), &pending_pick, null);
+
     const help_comp_ptr = try allocator.create(ui_mod.help_overlay.HelpOverlayComponent);
     help_comp_ptr.* = .{ .allocator = allocator };
     const help_component = ui_mod.UiComponent{
@@ -3708,6 +3742,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         defer failControlRequests(allocator, io, &control_terminations);
         var control_quit_requested = false;
         const control_host = ControlHost{
+            .picker = &picker,
+            .pending_pick = &pending_pick,
             .ui = &ui,
             .diff_overlay = diff_overlay_component,
             .reader_overlay = reader_overlay_component,
@@ -3736,6 +3772,13 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
             }
         }
 
+        if (pending_pick) |pending| {
+            if (pending.completion.disconnected.load(.acquire)) {
+                picker.hide();
+                finishPick(allocator, io, control_instance_id.slice(), &pending_pick, null);
+            }
+        }
+
         drainPendingSessionSends(allocator, &pending_sends, sessions, now, &ui);
 
         var focused_has_foreground_process = foreground_cache.get(now, anim_state.focused_session, sessions);
@@ -3761,6 +3804,10 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         ui.update(&ui_update_host);
 
         ui_action_loop: while (ui.popAction()) |action| switch (action) {
+            .FinishPicker => |selected| {
+                picker.hide();
+                finishPick(allocator, io, control_instance_id.slice(), &pending_pick, selected);
+            },
             .RestartSession => |idx| {
                 if (idx < sessions.len) {
                     try sessions[idx].restart();

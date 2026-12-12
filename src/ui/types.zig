@@ -47,6 +47,8 @@ pub const UiHost = struct {
 };
 
 pub const UiAction = union(enum) {
+    /// Original choice index, or null when the user dismisses the picker.
+    FinishPicker: ?usize,
     RestartSession: usize,
     FocusSession: usize,
     RequestCollapseFocused: void,

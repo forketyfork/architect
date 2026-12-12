@@ -156,6 +156,7 @@ On first launch, Architect shows a faint in-terminal hint with the core shortcut
 | `set_font_size` | Set the terminal font size |
 | `show_overlay` / `hide_overlay` | Open or close the diff, reader, story, and metrics overlays |
 | `show_toast` | Show a short message to the user |
+| `pick` | Ask the user to select a labeled choice and return its ID. Shell scripts can pipe the same JSON arguments into `architect-mcp pick`. |
 | `quit_app` | Quit Architect like a confirmed ⌘Q |
 
 `agent_state` comes from the agent hooks installed with `architect hook claude|codex|gemini` (or from `notify_session`), so install them in agents you want to drive. Tool failures are MCP tool errors with a stable `code` and `message`. See [`docs/ai-integration.md`](docs/ai-integration.md) for the full contracts.

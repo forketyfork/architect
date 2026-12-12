@@ -65,6 +65,7 @@ pub const ErrorCode = enum {
     unsupported_key,
     view_unavailable,
     overlay_unavailable,
+    picker_busy,
     processes_running,
     internal_error,
 
@@ -100,6 +101,7 @@ pub const Op = enum {
     show_overlay,
     hide_overlay,
     show_toast,
+    pick,
     quit_app,
 
     pub fn fromString(value: []const u8) ?Op {
@@ -314,6 +316,20 @@ pub const ToastRequest = struct {
     }
 };
 
+pub const PickRequest = struct {
+    instance_id: ?InstanceId,
+    arena: std.heap.ArenaAllocator,
+    prompt: [:0]const u8,
+    labels: []const []const u8,
+    ids: []const []const u8,
+};
+
+pub const PickResult = struct {
+    instance_id: []const u8,
+    status: enum { selected, cancelled },
+    id: ?[]const u8,
+};
+
 pub const QuitRequest = struct {
     instance_id: InstanceId,
     force: bool = false,
@@ -341,6 +357,7 @@ pub const Request = union(Op) {
     show_overlay: ShowOverlayRequest,
     hide_overlay: HideOverlayRequest,
     show_toast: ToastRequest,
+    pick: PickRequest,
     quit_app: QuitRequest,
 
     pub fn deinit(self: *Request, allocator: std.mem.Allocator) void {
@@ -354,6 +371,7 @@ pub const Request = union(Op) {
             .show_toast => |*toast| toast.deinit(allocator),
             .read_mailbox,
             .ack_mail,
+            .pick => |*pick| pick.arena.deinit(),
             .list_sessions,
             .wait_for_session,
             .terminate_session,
@@ -597,6 +615,8 @@ pub const Completion = struct {
     mutex: std.Io.Mutex = .init,
     condition: std.Io.Condition = .init,
     completed: bool = false,
+    listener_wake: ?*const wake_pipe.WakePipe = null,
+    disconnected: atomic.Value(bool) = .init(false),
     reply: Reply = undefined,
 
     pub fn complete(self: *Completion, io: std.Io, reply: Reply) void {
@@ -606,6 +626,7 @@ pub const Completion = struct {
         self.reply = reply;
         self.completed = true;
         self.condition.signal(io);
+        if (self.listener_wake) |wake| wake.signal();
     }
 
     pub fn fail(self: *Completion, io: std.Io, code: ErrorCode, message: []const u8) void {
@@ -619,6 +640,12 @@ pub const Completion = struct {
             return;
         };
         self.complete(io, reply);
+    }
+
+    fn ready(self: *Completion, io: std.Io) bool {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        return self.completed;
     }
 
     pub fn wait(self: *Completion, io: std.Io) Reply {
@@ -734,6 +761,8 @@ pub const ParseError = error{
     MissingMessage,
     InvalidMessage,
     InvalidForce,
+    InvalidPrompt,
+    InvalidChoices,
     UnknownField,
     OutOfMemory,
 };
@@ -782,6 +811,8 @@ pub fn parseErrorMessage(err: ParseError) []const u8 {
         error.InvalidOverlayTarget => "session_id applies to the diff and reader overlays, and path is required for and only applies to the story overlay",
         error.MissingMessage => "message is required",
         error.InvalidMessage => "message must be a non-empty single-line string of at most 255 bytes",
+        error.InvalidPrompt => "prompt must be a non-empty single line of at most 256 bytes",
+        error.InvalidChoices => "choices must contain 1 to 256 single-line id/label pairs, with unique ids (128 bytes) and labels up to 512 bytes",
         error.InvalidForce => "force must be a boolean",
         error.UnknownField => "arguments contain an unsupported field",
         error.OutOfMemory => "out of memory while parsing the request",
@@ -854,6 +885,7 @@ pub fn parseArguments(allocator: std.mem.Allocator, op: Op, arguments: ?std.json
         .show_overlay => .{ .show_overlay = try parseShowOverlayArguments(allocator, object) },
         .hide_overlay => .{ .hide_overlay = try parseHideOverlayArguments(object) },
         .show_toast => .{ .show_toast = try parseToastArguments(allocator, object) },
+        .pick => .{ .pick = try parsePickArguments(allocator, object) },
         .quit_app => .{ .quit_app = try parseQuitArguments(object) },
     };
 }
@@ -1029,6 +1061,37 @@ fn parseToastArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap
     }
     const message = try duplicateStringField(allocator, value, max_toast_bytes, error.InvalidMessage);
     return .{ .instance_id = instance_id, .message = message };
+}
+
+fn pickLine(value: ?std.json.Value, limit: usize, comptime invalid: ParseError) ParseError![]const u8 {
+    const field = value orelse return invalid;
+    if (field != .string or field.string.len == 0 or field.string.len > limit) return invalid;
+    for (field.string) |byte| if (std.ascii.isControl(byte)) return invalid;
+    return field.string;
+}
+
+fn parsePickArguments(allocator: std.mem.Allocator, object: ?std.json.ObjectMap) ParseError!PickRequest {
+    const args = try Arguments.init(object, &.{ "instance_id", "prompt", "choices" });
+    const instance_id = try args.optionalInstanceId();
+    const prompt = try pickLine(args.get("prompt"), 256, error.InvalidPrompt);
+    const choices = args.get("choices") orelse return error.InvalidChoices;
+    if (choices != .array or choices.array.items.len == 0 or choices.array.items.len > 256) return error.InvalidChoices;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    const ids = try a.alloc([]const u8, choices.array.items.len);
+    const labels = try a.alloc([]const u8, choices.array.items.len);
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    for (choices.array.items, 0..) |item, i| {
+        if (item != .object) return error.InvalidChoices;
+        const choice = try Arguments.init(item.object, &.{ "id", "label" });
+        const id = try pickLine(choice.get("id"), 128, error.InvalidChoices);
+        if ((try seen.getOrPut(a, id)).found_existing) return error.InvalidChoices;
+        ids[i] = try a.dupe(u8, id);
+        labels[i] = try a.dupe(u8, try pickLine(choice.get("label"), 512, error.InvalidChoices));
+    }
+    const owned_prompt = try a.dupeSentinel(u8, prompt, 0);
+    return .{ .instance_id = instance_id, .arena = arena, .prompt = owned_prompt, .labels = labels, .ids = ids };
 }
 
 fn parseQuitArguments(object: ?std.json.ObjectMap) ParseError!QuitRequest {
@@ -1495,6 +1558,22 @@ const ParkedWaits = struct {
     }
 };
 
+/// The picker keeps its own completion alive while the listener serves unrelated requests.
+const ParkedPicker = struct {
+    fd: ?posix.fd_t = null,
+    completion: Completion = .{},
+
+    fn finish(self: *ParkedPicker, ctx: *const ControlContext) void {
+        const fd = self.fd orelse return;
+        const reply = self.completion.wait(ctx.io);
+        if (self.completion.disconnected.load(.acquire)) {
+            if (reply == .success) ctx.allocator.free(reply.success);
+        } else writeReply(ctx.allocator, ctx.io, fd, reply);
+        _ = std.c.close(fd);
+        self.fd = null;
+    }
+};
+
 fn controlThreadMain(ctx: ControlContext) !void {
     const address = try std.Io.net.UnixAddress.init(ctx.socket_path);
     var server = try address.listen(ctx.io, .{ .kernel_backlog = 16 });
@@ -1518,7 +1597,10 @@ fn controlThreadMain(ctx: ControlContext) !void {
         _ = std.c.close(wait.fd);
     };
 
-    var fds: [2 + max_parked_waits]posix.pollfd = undefined;
+    var picker = ParkedPicker{};
+    defer picker.finish(&ctx);
+
+    var fds: [3 + max_parked_waits]posix.pollfd = undefined;
     // Parked index for each polled connection. Connections whose request side
     // is closed are not polled: they stay readable at EOF, and Linux reports
     // POLLHUP even with no events requested, so polling them would spin.
@@ -1535,12 +1617,28 @@ fn controlThreadMain(ctx: ControlContext) !void {
         }
 
         const timeout = pollTimeoutMs(parked.slice(), clock.nowMillis(ctx.io));
-        _ = posix.poll(fds[0 .. 2 + polled_count], timeout) catch |err| {
+        const picker_index = 2 + polled_count;
+        fds[picker_index] = .{
+            .fd = if (picker.completion.disconnected.load(.acquire)) -1 else picker.fd orelse -1,
+            .events = posix.POLL.IN,
+            .revents = 0,
+        };
+        _ = posix.poll(fds[0 .. picker_index + 1], timeout) catch |err| {
             log.warn("control poll failed: {}", .{err});
             clock.sleepNanos(ctx.io, wake_pipe.poll_error_backoff_ns);
             continue;
         };
         if (fds[1].revents != 0) ctx.wake.drain();
+
+        if (picker.fd != null) {
+            if (picker.completion.ready(ctx.io)) {
+                picker.finish(&ctx);
+            } else if (fds[picker_index].revents != 0) {
+                // Pick clients hold both sides open until the answer. EOF or extra bytes cancel the dialog.
+                picker.completion.disconnected.store(true, .release);
+                if (ctx.runtime_wake) |waker| waker.notify();
+            }
+        }
 
         // Walk backwards so swapRemove only moves entries already visited.
         var slot = polled_count;
@@ -1572,7 +1670,7 @@ fn controlThreadMain(ctx: ControlContext) !void {
             },
         };
         setFdNonBlocking(conn_fd, "control connection");
-        if (!handleControlConnection(&ctx, conn_fd, &parked)) {
+        if (!handleControlConnection(&ctx, conn_fd, &parked, &picker)) {
             _ = std.c.close(conn_fd);
         }
     }
@@ -1635,7 +1733,7 @@ fn writeWaitResult(ctx: *const ControlContext, fd: posix.fd_t, record: agent_sta
 }
 
 /// Returns true when the connection was parked and must stay open.
-fn handleControlConnection(ctx: *const ControlContext, conn_fd: posix.fd_t, parked: *ParkedWaits) bool {
+fn handleControlConnection(ctx: *const ControlContext, conn_fd: posix.fd_t, parked: *ParkedWaits, picker: *ParkedPicker) bool {
     const allocator = ctx.allocator;
     const io = ctx.io;
 
@@ -1676,10 +1774,18 @@ fn handleControlConnection(ctx: *const ControlContext, conn_fd: posix.fd_t, park
         else => {},
     }
 
-    var completion = Completion{};
+    var immediate = Completion{};
+    const is_picker = request == .pick;
+    if (is_picker and picker.fd != null) {
+        request.deinit(allocator);
+        writeFailure(allocator, io, conn_fd, .{ .code = .picker_busy, .message = "another picker is open" });
+        return false;
+    }
+    if (is_picker) picker.completion = .{ .listener_wake = ctx.wake };
+    const completion = if (is_picker) &picker.completion else &immediate;
     ctx.queue.push(allocator, io, .{
         .request = request,
-        .completion = &completion,
+        .completion = completion,
     }) catch |err| {
         request.deinit(allocator);
         switch (err) {
@@ -1696,6 +1802,10 @@ fn handleControlConnection(ctx: *const ControlContext, conn_fd: posix.fd_t, park
         waker.notify();
     }
 
+    if (is_picker) {
+        picker.fd = conn_fd;
+        return true;
+    }
     writeReply(allocator, io, conn_fd, completion.wait(io));
     return false;
 }
@@ -3102,4 +3212,46 @@ test "mail validates the instance, recipient, bounded body and acknowledgement c
     try std.testing.expectError(error.InvalidThrough, parseRequestText(allocator,
         \\{"op":"ack_mail","arguments":{"instance_id":"1-ab","session_id":1,"through":-1}}
     ));
+}
+
+test "pick owns its text, preserves opaque IDs and rejects duplicate IDs" {
+    const start = "{\"op\":\"pick\",\"arguments\":{\"instance_id\":\"abc\",\"prompt\":\"Pick PR\",\"choices\":[";
+    const first = "{\"id\":\"repo:42\",\"label\":\"Same label\"}";
+    const second = "{\"id\":\"repo:43\",\"label\":\"Same label\"}";
+    const end = "]}}";
+    var result = try parseRequestText(std.testing.allocator, start ++ first ++ "," ++ second ++ end);
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("repo:43", result.pick.ids[1]);
+    try std.testing.expectEqualStrings("Same label", result.pick.labels[1]);
+    try std.testing.expectError(error.InvalidChoices, parseRequestText(std.testing.allocator, start ++ first ++ "," ++ first ++ end));
+    try std.testing.expectError(error.InvalidChoices, parseRequestText(std.testing.allocator, start ++ end));
+}
+
+test "a picker waits for a decision while the listener serves other clients" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var server = TestServer{ .allocator = allocator, .wake = try wake_pipe.WakePipe.init() };
+    defer server.deinit();
+    try server.start("picker");
+    const request = "{\"op\":\"pick\",\"arguments\":{\"prompt\":\"Pick\",\"choices\":[{\"id\":\"pr-42\",\"label\":\"Review\"}]}}\n";
+    const fd = try connectControlSocket(io, server.sock_path);
+    defer _ = std.c.close(fd);
+    try writeAllWithTimeout(io, fd, request, 2000);
+    // Connections are accepted in order, so this second call must see the first picker.
+    const other = try testRoundTrip(allocator, server.sock_path, request);
+    defer allocator.free(other);
+    var queued = server.queue.drainAll(io);
+    defer queued.deinit(allocator);
+    const item = &queued.items[0];
+    const id = item.request.pick.ids[0];
+    item.completion.succeed(allocator, io, PickResult, .{ .status = .selected, .instance_id = server.instance_id, .id = id });
+    item.request.deinit(allocator);
+    var refused = try parseClientReply(allocator, other);
+    defer refused.deinit();
+    try std.testing.expectEqual(ErrorCode.picker_busy, refused.outcome.failure.code);
+    const bytes = try readLineFromFdWithTimeout(allocator, io, fd, max_message_bytes, 2000);
+    defer allocator.free(bytes);
+    var selected = try parseClientReply(allocator, bytes);
+    defer selected.deinit();
+    try std.testing.expectEqualStrings("pr-42", selected.outcome.success.object.get("id").?.string);
 }

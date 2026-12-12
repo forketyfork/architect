@@ -437,6 +437,18 @@ pub const all = [_]Tool{
         .output_schema = output(""),
     },
     .{
+        .op = .pick,
+        .title = "Pick a choice",
+        .description = "Open a searchable picker in the named Architect window and wait for the user's choice. Returns selected with the original id, or cancelled with id null.",
+        .input_schema = oneLine(
+            \\{"type":"object","additionalProperties":false,"required":["prompt","choices"],"properties":{
+            \\"prompt":{"type":"string","minLength":1,"maxLength":256},
+            \\"choices":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["id","label"],"properties":{"id":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","minLength":1,"maxLength":512}}}},
+            \\"instance_id":
+        ++ optional_instance_id_schema ++ "}}"),
+        .output_schema = output("\"id\":{\"type\":[\"string\",\"null\"]},"),
+    },
+    .{
         .op = .quit_app,
         .title = "Quit Architect",
         .description = "Quit the Architect app like a confirmed Cmd+Q: running agents are asked to exit and their sessions " ++
