@@ -2534,7 +2534,7 @@ pub const DiffOverlayComponent = struct {
             if (source.first > source_line) break;
             if (source.first == source_line) last = i;
         }
-        return null;
+        return last;
     }
 
     fn lastWrappedRowForLine(self: *DiffOverlayComponent, row_index: usize) usize {
