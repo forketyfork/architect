@@ -65,6 +65,7 @@ pub const UiAction = union(enum) {
     OpenSelectionAgent: OpenSelectionAgentAction,
     LaunchAgentWithContext: LaunchAgentWithContextAction,
     SendDiffComments: SendDiffCommentsAction,
+    SendDocumentReview: usize, // Stable ID of the terminal that opened the review.
     OpenStory: OpenStoryAction,
     CheckoutPullRequest: CheckoutPullRequestAction,
 };

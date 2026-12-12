@@ -291,6 +291,12 @@ ui/components/markdown_renderer.buildLines()
 Story overlay (on-the-fly font rendering, anchor badges, bezier arrows, search, clickable links)
 ```
 
+### Document review
+
+The shell helper `architect review <file>` resolves the path and sends a `review` notification with its session ID. The diff overlay opens a read-only Markdown snapshot and reuses its inline comment editor. The Markdown parser records the inclusive, one-based source range of each document block. Wrapped rows inherit that range. Document comments remain attached to their source block across reflow and stay separate from the Git diff comment store.
+
+`SendDocumentReview` resolves the originating session by stable ID on the main thread. A detected agent receives a bracketed paste with the saved comments. When agent detection is unavailable, the selection-to-agent dialog offers a new agent in the same working directory. A missing terminal or failed delivery leaves the review open.
+
 ### Terminal Input Path
 
 ```

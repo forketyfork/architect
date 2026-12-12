@@ -1423,6 +1423,11 @@ fn handleShowOverlayRequest(
     else
         null;
 
+    if (request.overlay != .metrics and host.diff_overlay.documentSessionId() != null and host.diff_overlay.reviewInProgress()) {
+        completion.fail(io, .overlay_unavailable, "finish or close the open document review first");
+        return;
+    }
+
     switch (request.overlay) {
         .metrics => {
             if (!host.metrics_enabled) {
@@ -3724,6 +3729,17 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         for (notifications.items) |note| {
             switch (note) {
                 .status => |s| _ = applyStatusNotification(io, &agent_board, session_interaction_component, sessions, &anim_state, s, now),
+                .review => |s| {
+                    defer allocator.free(s.path);
+                    if (findSessionIndexById(sessions, s.session) == null) continue;
+                    diff_overlay_component.showDocument(s.path, s.session, now) catch |err| {
+                        log.warn("could not open document review: {}", .{err});
+                        ui.showToast(if (err == error.ReviewInProgress) "Finish or close the current review first" else "Could not open document for review", now);
+                        continue;
+                    };
+                    if (story_overlay_component.isShown()) story_overlay_component.hide(now);
+                    if (reader_overlay_component.isShown()) reader_overlay_component.hide(now);
+                },
                 .story => |s| {
                     if (!story_overlay_component.show(s.path, now)) {
                         ui.showToast("Failed to open story file", now);
@@ -4126,6 +4142,40 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
             },
             .LaunchAgentWithContext => |launch_action| {
                 handleLaunchAgentWithContext(&spawn_context, launch_action, &pending_sends, &ui);
+            },
+            .SendDocumentReview => |source_id| {
+                if (!diff_overlay_component.isShown() or diff_overlay_component.documentSessionId() != source_id) continue;
+                const target = findSessionIndexById(sessions, source_id) orelse {
+                    ui.showToast("The terminal that opened this review has closed", now);
+                    continue;
+                };
+                if (sessions[target].dead) {
+                    ui.showToast("The terminal that opened this review has exited", now);
+                    continue;
+                }
+                const feedback = diff_overlay_component.formatCommentsForAgent() orelse {
+                    ui.showToast("Could not prepare document comments", now);
+                    continue;
+                };
+                if (sessions[target].detectForegroundAgent() == null) {
+                    // A plain shell (or another foreground program) cannot accept a review prompt.
+                    // Give the user the same agent chooser as selection-to-agent.
+                    selection_agent_overlay_component.open(feedback, source_id, now);
+                    continue;
+                }
+                defer allocator.free(feedback);
+                const payload = terminal_actions.buildSubmittedPaste(allocator, sessions[target], feedback) catch |err| {
+                    log.warn("document review paste unavailable: {}", .{err});
+                    ui.showToast("The agent is not ready to receive the review", now);
+                    continue;
+                };
+                defer allocator.free(payload);
+                sessions[target].sendInput(payload) catch |err| {
+                    log.warn("could not send document review: {}", .{err});
+                    ui.showToast("Could not send document review", now);
+                    continue;
+                };
+                diff_overlay_component.hide(now);
             },
             .SendDiffComments => |dc_action| {
                 if (dc_action.session >= sessions.len) {

@@ -11,7 +11,8 @@ const log = std.log.scoped(.notify);
 
 pub const Notification = union(enum) {
     status: StatusNotification,
-    story: StoryNotification,
+    story: DocumentNotification,
+    review: DocumentNotification,
 };
 
 pub const StatusNotification = struct {
@@ -19,7 +20,7 @@ pub const StatusNotification = struct {
     state: app_state.SessionStatus,
 };
 
-pub const StoryNotification = struct {
+pub const DocumentNotification = struct {
     session: usize,
     /// Heap-allocated path; caller must free after processing.
     path: []const u8,
@@ -30,6 +31,7 @@ pub const NotificationQueue = struct {
     items: std.ArrayList(Notification) = .empty,
 
     pub fn deinit(self: *NotificationQueue, allocator: std.mem.Allocator) void {
+        for (self.items.items) |note| releaseNotification(allocator, note);
         self.items.deinit(allocator);
     }
 
@@ -80,13 +82,13 @@ pub const RuntimeWake = struct {
 fn notificationSessionId(note: Notification) usize {
     return switch (note) {
         .status => |s| s.session,
-        .story => |s| s.session,
+        .story, .review => |s| s.session,
     };
 }
 
 fn releaseNotification(allocator: std.mem.Allocator, note: Notification) void {
     switch (note) {
-        .story => |s| allocator.free(s.path),
+        .story, .review => |s| allocator.free(s.path),
         .status => {},
     }
 }
@@ -192,7 +194,7 @@ pub fn startNotifyThread(
             // Check for "type" field to distinguish notification kinds
             const type_val = obj.get("type");
             if (type_val) |tv| {
-                if (tv == .string and std.mem.eql(u8, tv.string, "story")) {
+                if (tv == .string and (std.mem.eql(u8, tv.string, "story") or std.mem.eql(u8, tv.string, "review"))) {
                     const path_val = obj.get("path") orelse return null;
                     if (path_val != .string) return null;
                     // Allocate path with persistent allocator so it survives arena cleanup
@@ -200,10 +202,11 @@ pub fn startNotifyThread(
                         log.err("failed to duplicate story path for session {d}: {}", .{ session_idx, err });
                         return null;
                     };
-                    return Notification{ .story = .{
+                    const doc: DocumentNotification = .{
                         .session = session_idx,
                         .path = path_dupe,
-                    } };
+                    };
+                    return if (std.mem.eql(u8, tv.string, "review")) .{ .review = doc } else .{ .story = doc };
                 }
             }
 
