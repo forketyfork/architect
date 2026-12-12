@@ -1,9 +1,9 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const env = @import("../../env.zig");
 const colors = @import("../../colors.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 const dpi = @import("../../dpi.zig");
@@ -11,7 +11,7 @@ const FirstFrameGuard = @import("../first_frame_guard.zig").FirstFrameGuard;
 const ExpandingOverlay = @import("expanding_overlay.zig").ExpandingOverlay;
 const GlyphBadge = @import("glyph_badge.zig").GlyphBadge;
 const button = @import("button.zig");
-const flowing_line = @import("flowing_line.zig");
+const modal_frame = @import("modal_frame.zig");
 const text_edit = @import("../text_edit.zig");
 
 const log = std.log.scoped(.worktree_overlay);
@@ -46,7 +46,6 @@ pub const WorktreeOverlayComponent = struct {
     create_error: ?[]const u8 = null,
     last_error: ?[]const u8 = null,
     cache: ?*Cache = null,
-    flow_animation_start_ms: i64 = 0,
     modal_confirm_hovered: bool = false,
     modal_cancel_hovered: bool = false,
     modal_confirm_button: button.ButtonTexture = .{},
@@ -62,13 +61,12 @@ pub const WorktreeOverlayComponent = struct {
     const button_size_small: c_int = 40;
     const button_size_large: c_int = 480;
     const button_margin: c_int = 20;
-    const button_animation_duration_ms: i64 = 200;
+    const button_animation_duration_ms = @import("../../anim/easing.zig").popover_ms;
     const line_height: c_int = 28;
     const worktree_removal_refresh_delay_ms: i64 = 500;
     const max_worktrees: usize = 9;
     const modal_width: c_int = 520;
     const modal_height: c_int = 220;
-    const modal_radius: c_int = 12;
     const modal_padding: c_int = 24;
     const button_width: c_int = 136;
     const button_height: c_int = 40;
@@ -335,11 +333,8 @@ pub const WorktreeOverlayComponent = struct {
 
         if (self.overlay.settle(host.now_ms)) |settled| {
             self.first_frame.markTransition();
-            if (settled == .Open) {
-                self.flow_animation_start_ms = host.now_ms;
-            } else {
+            if (settled == .Closed) {
                 self.hovered_entry = null;
-                self.flow_animation_start_ms = 0;
             }
         }
 
@@ -394,29 +389,20 @@ pub const WorktreeOverlayComponent = struct {
         }
 
         const rect = self.overlay.rect(ui_host.now_ms, ui_host.window_w, ui_host.window_h, ui_host.ui_scale);
-        const radius: c_int = 8;
+        self.overlay.renderSurface(renderer, rect, ui_host.theme, ui_host.ui_scale);
 
-        if (!self.creating) {
-            _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-            const sel = ui_host.theme.selection;
-            _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 245);
-            primitives.fillRoundedRect(renderer, rect, radius);
-
-            const accent = ui_host.theme.accent;
-            _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, 255);
-            primitives.drawRoundedBorder(renderer, rect, radius);
-
-            if (self.overlay.state != .Closed) {
-                _ = self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme);
-            }
-        } else {
+        if (self.overlay.state != .Closed) {
             _ = self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme);
         }
 
-        switch (self.overlay.state) {
-            .Closed, .Collapsing, .Expanding => self.badge.render(self.allocator, renderer, rect, ui_host.ui_scale, assets, ui_host.theme),
-            .Open => self.renderOverlay(renderer, ui_host, rect, ui_host.ui_scale, assets, ui_host.theme),
+        if (self.overlay.state == .Closed) {
+            self.badge.render(self.allocator, renderer, rect, ui_host.ui_scale, assets, ui_host.theme);
+            return;
         }
+        const content = self.overlay.contentRect(rect, ui_host.ui_scale);
+        const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
+        defer if (clip) |saved| saved.restore();
+        self.renderOverlay(renderer, ui_host, content, ui_host.ui_scale, assets, ui_host.theme);
     }
 
     fn renderOverlay(self: *WorktreeOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) void {
@@ -440,53 +426,8 @@ pub const WorktreeOverlayComponent = struct {
         const current_idx = self.findCurrentWorktreeIndex(host.focused_cwd);
 
         for (cache.entries, 0..) |entry_tex, idx| {
-            if (self.hovered_entry) |hover_idx| {
-                if (hover_idx == idx) {
-                    const highlight_y = @as(f32, @floatFromInt(y_offset - dpi.scale(4, ui_scale)));
-                    const highlight_h = @as(f32, @floatFromInt(scaled_line_height));
-                    const fade_width: f32 = @as(f32, @floatFromInt(dpi.scale(40, ui_scale)));
-                    const rect_x: f32 = @floatFromInt(rect.x);
-                    const rect_w: f32 = @floatFromInt(rect.w);
-
-                    const center_rect = c.SDL_FRect{
-                        .x = rect_x + fade_width,
-                        .y = highlight_y,
-                        .w = rect_w - 2.0 * fade_width,
-                        .h = highlight_h,
-                    };
-
-                    const acc = theme.accent;
-                    _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, 40);
-                    _ = c.SDL_RenderFillRect(renderer, &center_rect);
-
-                    const strips_count = 6;
-                    var i: usize = 0;
-                    while (i < strips_count) : (i += 1) {
-                        const progress = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(strips_count));
-                        const strip_w = fade_width / @as(f32, @floatFromInt(strips_count));
-
-                        const left_alpha = @as(u8, @intFromFloat(40.0 * progress));
-                        const left_strip = c.SDL_FRect{
-                            .x = rect_x + @as(f32, @floatFromInt(i)) * strip_w,
-                            .y = highlight_y,
-                            .w = strip_w,
-                            .h = highlight_h,
-                        };
-                        _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, left_alpha);
-                        _ = c.SDL_RenderFillRect(renderer, &left_strip);
-
-                        const right_alpha = @as(u8, @intFromFloat(40.0 * (1.0 - progress)));
-                        const right_strip = c.SDL_FRect{
-                            .x = rect_x + rect_w - fade_width + @as(f32, @floatFromInt(i)) * strip_w,
-                            .y = highlight_y,
-                            .w = strip_w,
-                            .h = highlight_h,
-                        };
-                        _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, right_alpha);
-                        _ = c.SDL_RenderFillRect(renderer, &right_strip);
-                    }
-                }
-            }
+            const current = current_idx == idx and idx > 0;
+            if (current or self.hovered_entry == idx) material.listRow(renderer, rect, y_offset, scaled_line_height, ui_scale, theme.accent, current);
 
             _ = c.SDL_RenderTexture(renderer, entry_tex.hotkey.tex, null, &c.SDL_FRect{
                 .x = @floatFromInt(rect.x + scaled_margin),
@@ -528,13 +469,6 @@ pub const WorktreeOverlayComponent = struct {
                         _ = c.SDL_RenderLine(renderer, x1, y1 + bold_line_offset, x2, y2 + bold_line_offset);
                         _ = c.SDL_RenderLine(renderer, x2, y1 + bold_line_offset, x1, y2 + bold_line_offset);
                     }
-                }
-            }
-
-            if (current_idx) |current| {
-                if (current == idx and idx > 0) {
-                    const flow_y = y_offset + @divFloor(entry_tex.path.h, 2);
-                    flowing_line.render(renderer, self.flow_animation_start_ms, host.now_ms, rect, flow_y, ui_scale, theme);
                 }
             }
 
@@ -1152,7 +1086,6 @@ pub const WorktreeOverlayComponent = struct {
         self.confirming_removal = false;
         self.clearCreateInput();
         self.clearPendingRemoval();
-        self.flow_animation_start_ms = 0;
         self.modal_confirm_hovered = false;
         self.modal_cancel_hovered = false;
     }
@@ -1303,28 +1236,13 @@ pub const WorktreeOverlayComponent = struct {
         const entry_fonts = font_cache.get(cache.entry_font_size) catch return;
         const layout = self.createModalLayout(host);
 
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        _ = c.SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
-        const backdrop = c.SDL_FRect{
-            .x = 0,
-            .y = 0,
-            .w = @floatFromInt(host.window_w),
-            .h = @floatFromInt(host.window_h),
-        };
-        _ = c.SDL_RenderFillRect(renderer, &backdrop);
-
-        // Modal background
         const modal_rect = geom.Rect{
             .x = @intFromFloat(layout.modal.x),
             .y = @intFromFloat(layout.modal.y),
             .w = @intFromFloat(layout.modal.w),
             .h = @intFromFloat(layout.modal.h),
         };
-        const sel = theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 235);
-        primitives.fillRoundedRect(renderer, modal_rect, modal_radius);
-        _ = c.SDL_SetRenderDrawColor(renderer, theme.accent.r, theme.accent.g, theme.accent.b, 255);
-        primitives.drawRoundedBorder(renderer, modal_rect, modal_radius);
+        modal_frame.renderScrimAndPanel(renderer, host, modal_rect, dpi.scale(material.Radius.panel, host.ui_scale));
 
         const title_color = c.SDL_Color{ .r = theme.foreground.r, .g = theme.foreground.g, .b = theme.foreground.b, .a = 255 };
         self.modal_create_title.ensure(renderer, title_fonts.regular, "Create worktree", title_color) catch |err| {
@@ -1350,10 +1268,7 @@ pub const WorktreeOverlayComponent = struct {
             .h = @intFromFloat(layout.input.h),
         };
         const input_style = createModalInputStyle(theme);
-        _ = c.SDL_SetRenderDrawColor(renderer, input_style.fill.r, input_style.fill.g, input_style.fill.b, input_style.fill.a);
-        primitives.fillRoundedRect(renderer, input_rect, 6);
-        _ = c.SDL_SetRenderDrawColor(renderer, input_style.border.r, input_style.border.g, input_style.border.b, input_style.border.a);
-        primitives.drawRoundedBorder(renderer, input_rect, 6);
+        material.well(renderer, input_rect, dpi.scale(material.Radius.field, host.ui_scale), input_style.fill, input_style.border, 1);
 
         const placeholder = self.create_input.isEmpty();
         const input_text = if (placeholder) "name" else self.create_input.text();
@@ -1395,8 +1310,8 @@ pub const WorktreeOverlayComponent = struct {
         }
 
         // Buttons
-        button.renderButton(renderer, entry_fonts.regular, layout.confirm, "Confirm", .primary, theme, host.ui_scale, &self.modal_confirm_button, self.modal_confirm_hovered);
-        button.renderButton(renderer, entry_fonts.regular, layout.cancel, "Cancel", .default, theme, host.ui_scale, &self.modal_cancel_button, self.modal_cancel_hovered);
+        button.renderButton(renderer, entry_fonts.regular, layout.confirm, "Confirm", .primary, theme, host.ui_scale, &self.modal_confirm_button, if (self.modal_confirm_hovered) .hovered else .normal);
+        button.renderButton(renderer, entry_fonts.regular, layout.cancel, "Cancel", .default, theme, host.ui_scale, &self.modal_cancel_button, if (self.modal_cancel_hovered) .hovered else .normal);
 
         // Error message
         if (self.create_error) |err| {
@@ -1437,27 +1352,13 @@ pub const WorktreeOverlayComponent = struct {
         const entry_fonts = font_cache.get(cache.entry_font_size) catch return;
         const layout = self.createModalLayout(host);
 
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        _ = c.SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
-        const backdrop = c.SDL_FRect{
-            .x = 0,
-            .y = 0,
-            .w = @floatFromInt(host.window_w),
-            .h = @floatFromInt(host.window_h),
-        };
-        _ = c.SDL_RenderFillRect(renderer, &backdrop);
-
         const delete_modal_rect = geom.Rect{
             .x = @intFromFloat(layout.modal.x),
             .y = @intFromFloat(layout.modal.y),
             .w = @intFromFloat(layout.modal.w),
             .h = @intFromFloat(layout.modal.h),
         };
-        const sel = theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 240);
-        primitives.fillRoundedRect(renderer, delete_modal_rect, modal_radius);
-        _ = c.SDL_SetRenderDrawColor(renderer, theme.accent.r, theme.accent.g, theme.accent.b, 255);
-        primitives.drawRoundedBorder(renderer, delete_modal_rect, modal_radius);
+        modal_frame.renderScrimAndPanel(renderer, host, delete_modal_rect, dpi.scale(material.Radius.panel, host.ui_scale));
 
         const title_color = c.SDL_Color{ .r = theme.foreground.r, .g = theme.foreground.g, .b = theme.foreground.b, .a = 255 };
         self.modal_remove_title.ensure(renderer, title_fonts.regular, "Remove worktree", title_color) catch |err| {
@@ -1498,8 +1399,8 @@ pub const WorktreeOverlayComponent = struct {
             }
         }
 
-        button.renderButton(renderer, entry_fonts.regular, layout.confirm, "Remove", .danger, theme, host.ui_scale, &self.modal_remove_button, self.modal_confirm_hovered);
-        button.renderButton(renderer, entry_fonts.regular, layout.cancel, "Cancel", .default, theme, host.ui_scale, &self.modal_cancel_button, self.modal_cancel_hovered);
+        button.renderButton(renderer, entry_fonts.regular, layout.confirm, "Remove", .danger, theme, host.ui_scale, &self.modal_remove_button, if (self.modal_confirm_hovered) .hovered else .normal);
+        button.renderButton(renderer, entry_fonts.regular, layout.cancel, "Cancel", .default, theme, host.ui_scale, &self.modal_cancel_button, if (self.modal_cancel_hovered) .hovered else .normal);
     }
 
     fn entryCount(self: *WorktreeOverlayComponent) usize {
@@ -1758,7 +1659,7 @@ pub const WorktreeOverlayComponent = struct {
 
     fn wantsFrame(self_ptr: *anyopaque, _: *const types.UiHost) bool {
         const self: *WorktreeOverlayComponent = @ptrCast(@alignCast(self_ptr));
-        return self.overlay.isAnimating() or self.first_frame.wantsFrame() or self.overlay.state == .Open or self.creating;
+        return self.overlay.isAnimating() or self.first_frame.wantsFrame() or self.creating;
     }
 
     pub const vtable = UiComponent.VTable{
@@ -1815,7 +1716,6 @@ test "busy transition clears the removal confirmation modal" {
     component.escape_pressed = true;
     component.pending_removal_index = 0;
     component.pending_removal_path = try std.testing.allocator.dupe(u8, "/tmp/architect-worktree");
-    component.flow_animation_start_ms = 123;
 
     var host: types.UiHost = undefined;
     host.now_ms = 100;
@@ -1831,7 +1731,6 @@ test "busy transition clears the removal confirmation modal" {
     try std.testing.expectEqual(ExpandingOverlay.State.Closed, component.overlay.state);
     try std.testing.expect(!component.overlay.isAnimating());
     try std.testing.expect(WorktreeOverlayComponent.wantsFrame(&component, &host));
-    try std.testing.expectEqual(@as(i64, 0), component.flow_animation_start_ms);
     try std.testing.expect(component.escape_pressed);
 
     var escape_release: c.SDL_Event = undefined;

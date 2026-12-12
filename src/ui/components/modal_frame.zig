@@ -1,6 +1,6 @@
+const material = @import("../../gfx/material.zig");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 
 /// Draws the shared chrome for a centered modal: a full-window darkening
@@ -8,7 +8,7 @@ const types = @import("../types.zig");
 /// DPI-scaled by the caller.
 pub fn renderScrimAndPanel(renderer: *c.SDL_Renderer, host: *const types.UiHost, modal: geom.Rect, radius_px: c_int) void {
     _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-    _ = c.SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
+    _ = c.SDL_SetRenderDrawColor(renderer, 0, 0, 0, 128);
     const scrim = c.SDL_FRect{
         .x = 0,
         .y = 0,
@@ -17,12 +17,7 @@ pub fn renderScrimAndPanel(renderer: *c.SDL_Renderer, host: *const types.UiHost,
     };
     _ = c.SDL_RenderFillRect(renderer, &scrim);
 
-    const fill = host.theme.selection;
-    _ = c.SDL_SetRenderDrawColor(renderer, fill.r, fill.g, fill.b, 240);
-    primitives.fillRoundedRect(renderer, modal, radius_px);
-    const border = host.theme.accent;
-    _ = c.SDL_SetRenderDrawColor(renderer, border.r, border.g, border.b, 255);
-    primitives.drawRoundedBorder(renderer, modal, radius_px);
+    material.panel(renderer, modal, radius_px, host.theme.selection, host.ui_scale, 1);
 }
 
 /// True when a key event should dismiss a modal: Escape or Cmd+W.

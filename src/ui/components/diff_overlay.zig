@@ -1,8 +1,8 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
 const proc = @import("../../proc.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 const dpi = @import("../../dpi.zig");
@@ -202,8 +202,8 @@ pub const DiffOverlayComponent = struct {
         submitted_glow,
     };
 
-    const editor_open_duration_ms: i64 = 200;
-    const editor_close_duration_ms: i64 = 150;
+    const editor_open_duration_ms = easing.overlay_ms;
+    const editor_close_duration_ms = easing.fade_ms;
     const submit_morph_duration_ms: i64 = 300;
     const submit_glow_duration_ms: i64 = 500;
 
@@ -343,7 +343,10 @@ pub const DiffOverlayComponent = struct {
                 return .opened;
             },
             .closed => return self.show(cwd, now_ms),
-            .closing => return .opened,
+            .closing => {
+                if (self.document == null) self.overlay.reopen(now_ms);
+                return .opened;
+            },
         }
     }
 
@@ -1244,9 +1247,9 @@ pub const DiffOverlayComponent = struct {
         const clamped = @max(@as(i64, 0), elapsed);
         const t = @min(1.0, @as(f32, @floatFromInt(clamped)) / @as(f32, @floatFromInt(duration)));
         return switch (anim) {
-            .editor_opening => easing.easeOutCubic(t),
-            .editor_closing => easing.easeInOutCubic(t),
-            .submitting => easing.easeInOutCubic(t),
+            .editor_opening => easing.spring(t),
+            .editor_closing => easing.spring(t),
+            .submitting => easing.spring(t),
             .submitted_glow => t,
         };
     }
@@ -1327,6 +1330,10 @@ pub const DiffOverlayComponent = struct {
         // During close animation, consume all input events to prevent
         // key repeats (e.g. Escape) from leaking to the terminal.
         if (self.overlay.animation_state == .closing or self.document_send_pending) {
+            if (!self.document_send_pending and self.document == null and event.type == c.SDL_EVENT_KEY_DOWN and
+                !event.key.repeat and event.key.key == c.SDLK_D and event.key.mod & c.SDL_KMOD_GUI != 0 and
+                event.key.mod & (c.SDL_KMOD_CTRL | c.SDL_KMOD_ALT | c.SDL_KMOD_SHIFT) == 0)
+                self.overlay.reopen(host.now_ms);
             return switch (event.type) {
                 c.SDL_EVENT_KEY_DOWN, c.SDL_EVENT_KEY_UP, c.SDL_EVENT_TEXT_INPUT, c.SDL_EVENT_TEXT_EDITING, c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP, c.SDL_EVENT_MOUSE_WHEEL, c.SDL_EVENT_MOUSE_MOTION => true,
                 else => false,
@@ -1686,7 +1693,8 @@ pub const DiffOverlayComponent = struct {
                 .submitting => submit_morph_duration_ms,
                 .submitted_glow => submit_glow_duration_ms,
             };
-            if (comment_elapsed >= duration) {
+            if (!self.overlay.animations_enabled or comment_elapsed >= duration) {
+                self.overlay.first_frame.markTransition();
                 switch (anim) {
                     .editor_opening => {
                         self.comment_anim = null;
@@ -3229,14 +3237,7 @@ pub const DiffOverlayComponent = struct {
         const input_w = rect.w - scaled_padding * 2 - dpi.scale(12, host.ui_scale);
 
         const input_rect = geom.Rect{ .x = input_x, .y = input_y, .w = input_w, .h = input_h };
-        const input_radius = dpi.scale(4, host.ui_scale);
-        _ = c.SDL_SetRenderDrawColor(renderer, 30, 33, 40, @intFromFloat(255.0 * alpha));
-        primitives.fillRoundedRect(renderer, input_rect, input_radius);
-
-        // Input border
-        const accent = host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, @intFromFloat(100.0 * alpha));
-        primitives.drawRoundedBorder(renderer, input_rect, input_radius);
+        material.well(renderer, input_rect, dpi.scale(material.Radius.field, host.ui_scale), host.theme.background, material.alpha(host.theme.accent, 180), alpha);
 
         // Render input text
         const font_cache = assets.font_cache orelse return;
@@ -3274,19 +3275,13 @@ pub const DiffOverlayComponent = struct {
         // Submit button
         const btn_y = y_pos + total_h - btn_h - dpi.scale(6, host.ui_scale);
         const submit_x = rect.x + rect.w - scaled_padding - btn_w * 2 - dpi.scale(12, host.ui_scale);
-        const btn_radius = dpi.scale(4, host.ui_scale);
-        _ = c.SDL_SetRenderDrawColor(renderer, 40, 167, 69, @intFromFloat(220.0 * alpha));
-        primitives.fillRoundedRect(renderer, .{ .x = submit_x, .y = btn_y, .w = btn_w, .h = btn_h }, btn_radius);
-        if (self.comment_submit_hovered) {
-            _ = c.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 25);
-            primitives.fillRoundedRect(renderer, .{ .x = submit_x, .y = btn_y, .w = btn_w, .h = btn_h }, btn_radius);
-        }
+        material.control(renderer, .{ .x = submit_x, .y = btn_y, .w = btn_w, .h = btn_h }, dpi.scale(material.Radius.field, host.ui_scale), host.theme.palette[2], if (self.comment_submit_hovered) 1 else 0, alpha);
         renderCachedButtonLabel(
             &self.comment_submit_button,
             renderer,
             fonts.regular,
             "Submit",
-            .{ .r = 255, .g = 255, .b = 255, .a = 255 },
+            button.contrastLabel(host.theme.palette[2], host.theme),
             alpha,
             submit_x,
             btn_y,
@@ -3296,15 +3291,7 @@ pub const DiffOverlayComponent = struct {
 
         // Cancel button
         const cancel_x = submit_x + btn_w + dpi.scale(6, host.ui_scale);
-        const fg = host.theme.foreground;
-        _ = c.SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, @intFromFloat(40.0 * alpha));
-        primitives.fillRoundedRect(renderer, .{ .x = cancel_x, .y = btn_y, .w = btn_w, .h = btn_h }, btn_radius);
-        _ = c.SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, @intFromFloat(80.0 * alpha));
-        primitives.drawRoundedBorder(renderer, .{ .x = cancel_x, .y = btn_y, .w = btn_w, .h = btn_h }, btn_radius);
-        if (self.comment_cancel_hovered) {
-            _ = c.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 25);
-            primitives.fillRoundedRect(renderer, .{ .x = cancel_x, .y = btn_y, .w = btn_w, .h = btn_h }, btn_radius);
-        }
+        material.control(renderer, .{ .x = cancel_x, .y = btn_y, .w = btn_w, .h = btn_h }, dpi.scale(material.Radius.field, host.ui_scale), host.theme.selection, if (self.comment_cancel_hovered) 1 else 0, alpha);
         renderCachedButtonLabel(
             &self.comment_cancel_button,
             renderer,
@@ -3370,13 +3357,7 @@ pub const DiffOverlayComponent = struct {
         const input_w = rect.w - scaled_padding * 2 - dpi.scale(12, host.ui_scale);
 
         const input_rect = geom.Rect{ .x = input_x, .y = input_y, .w = input_w, .h = input_h };
-        const input_radius = dpi.scale(4, host.ui_scale);
-        _ = c.SDL_SetRenderDrawColor(renderer, 30, 33, 40, @intFromFloat(255.0 * alpha));
-        primitives.fillRoundedRect(renderer, input_rect, input_radius);
-
-        const accent = host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, @intFromFloat(100.0 * alpha));
-        primitives.drawRoundedBorder(renderer, input_rect, input_radius);
+        material.well(renderer, input_rect, dpi.scale(material.Radius.field, host.ui_scale), host.theme.background, material.alpha(host.theme.accent, 180), alpha);
 
         // Input text
         const font_cache = assets.font_cache orelse {
@@ -3399,14 +3380,13 @@ pub const DiffOverlayComponent = struct {
         const btn_w = dpi.scale(comment_button_width, host.ui_scale);
         const btn_y = y_pos + full_h - btn_h - dpi.scale(6, host.ui_scale);
         const submit_x = rect.x + rect.w - scaled_padding - btn_w * 2 - dpi.scale(12, host.ui_scale);
-        _ = c.SDL_SetRenderDrawColor(renderer, 40, 167, 69, @intFromFloat(220.0 * alpha));
-        primitives.fillRoundedRect(renderer, .{ .x = submit_x, .y = btn_y, .w = btn_w, .h = btn_h }, dpi.scale(4, host.ui_scale));
+        material.control(renderer, .{ .x = submit_x, .y = btn_y, .w = btn_w, .h = btn_h }, dpi.scale(material.Radius.field, host.ui_scale), host.theme.palette[2], if (self.comment_submit_hovered) 1 else 0, alpha);
         renderCachedButtonLabel(
             &self.comment_submit_button,
             renderer,
             fonts.regular,
             "Submit",
-            .{ .r = 255, .g = 255, .b = 255, .a = 255 },
+            button.contrastLabel(host.theme.palette[2], host.theme),
             alpha,
             submit_x,
             btn_y,
@@ -3415,11 +3395,7 @@ pub const DiffOverlayComponent = struct {
         );
 
         const cancel_x = submit_x + btn_w + dpi.scale(6, host.ui_scale);
-        const fg = host.theme.foreground;
-        _ = c.SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, @intFromFloat(40.0 * alpha));
-        primitives.fillRoundedRect(renderer, .{ .x = cancel_x, .y = btn_y, .w = btn_w, .h = btn_h }, dpi.scale(4, host.ui_scale));
-        _ = c.SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, @intFromFloat(80.0 * alpha));
-        primitives.drawRoundedBorder(renderer, .{ .x = cancel_x, .y = btn_y, .w = btn_w, .h = btn_h }, dpi.scale(4, host.ui_scale));
+        material.control(renderer, .{ .x = cancel_x, .y = btn_y, .w = btn_w, .h = btn_h }, dpi.scale(material.Radius.field, host.ui_scale), host.theme.selection, if (self.comment_cancel_hovered) 1 else 0, alpha);
         renderCachedButtonLabel(
             &self.comment_cancel_button,
             renderer,
@@ -3675,12 +3651,7 @@ pub const DiffOverlayComponent = struct {
 
         const btn = sendButtonRect(host, overlay_rect);
         const alpha = self.overlay.render_alpha;
-        const radius = dpi.scale(4, host.ui_scale);
-
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const green_alpha: u8 = @intFromFloat(if (self.send_button_hovered) 255.0 * alpha else 200.0 * alpha);
-        _ = c.SDL_SetRenderDrawColor(renderer, 40, 167, 69, green_alpha);
-        primitives.fillRoundedRect(renderer, btn, radius);
+        material.control(renderer, btn, dpi.scale(material.Radius.control, host.ui_scale), host.theme.palette[2], if (self.send_button_hovered) 1 else 0, alpha);
 
         const font_cache = assets.font_cache orelse return;
         const scaled_font_size = dpi.scale(font_size, host.ui_scale);
@@ -3690,7 +3661,7 @@ pub const DiffOverlayComponent = struct {
             renderer,
             fonts.regular,
             "Send to agent",
-            .{ .r = 255, .g = 255, .b = 255, .a = 255 },
+            button.contrastLabel(host.theme.palette[2], host.theme),
             alpha,
             btn.x,
             btn.y,
@@ -3710,7 +3681,7 @@ pub const DiffOverlayComponent = struct {
             .radius = dpi.scale(4, host.ui_scale),
             .bg = .{ .r = host.theme.background.r, .g = host.theme.background.g, .b = host.theme.background.b, .a = 250 },
             .border = .{ .r = host.theme.accent.r, .g = host.theme.accent.g, .b = host.theme.accent.b, .a = 150 },
-            .highlight = .{ .r = host.theme.selection.r, .g = host.theme.selection.g, .b = host.theme.selection.b, .a = 60 },
+            .highlight = host.theme.accent,
             .text = host.theme.foreground,
             .text_inset_x = dpi.scale(FullscreenOverlay.text_padding, host.ui_scale),
             .fade = self.overlay.render_alpha,

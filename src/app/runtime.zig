@@ -2503,8 +2503,6 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     grid.cols = initial_dims.cols;
     grid.rows = initial_dims.rows;
 
-    const animations_enabled = config.ui.enable_animations;
-
     const window_pos = if (persistence.window.x >= 0 and persistence.window.y >= 0)
         platform.WindowPosition{ .x = persistence.window.x, .y = persistence.window.y }
     else
@@ -2518,6 +2516,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         config.rendering.vsync,
     );
     defer platform.deinit(&sdl);
+    const animations_enabled = config.ui.enable_animations and !try platform.reduceMotion();
     platform.startTextInput(sdl.window);
     defer platform.stopTextInput(sdl.window);
     const notify_thread = try notify.startNotifyThread(
@@ -2857,6 +2856,16 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     try ui.register(story_overlay_component.asComponent());
     const selection_agent_overlay_component = try ui_mod.selection_agent_overlay.SelectionAgentOverlayComponent.init(allocator);
     try ui.register(selection_agent_overlay_component.asComponent());
+
+    session_interaction_component.animations_enabled = animations_enabled;
+    toast_component.animations_enabled = animations_enabled;
+    cwd_bar_component.animations_enabled = animations_enabled;
+    escape_component.animations_enabled = animations_enabled;
+    quit_blocking_overlay_component.animations_enabled = animations_enabled;
+    picker.animations_enabled = animations_enabled;
+    inline for (.{ help_comp_ptr, recent_folders_comp_ptr, worktree_comp_ptr, pr_dropdown_comp_ptr, diff_overlay_component, reader_overlay_component, story_overlay_component }) |component| {
+        component.overlay.animations_enabled = animations_enabled;
+    }
 
     // Main loop: optionally wait for the next wake-worthy event, then handle SDL
     // input, feed PTY output into terminals, apply async notifications, drive
@@ -5082,6 +5091,7 @@ test "applyStatusNotification updates the tile only for hooks the agent board ac
     var views = [_]SessionViewState{.{}};
     var interaction: ui_mod.SessionInteractionComponent = undefined;
     interaction.sessions = sessions;
+    interaction.animations_enabled = true;
     interaction.views = &views;
     var anim_state: AnimationState = undefined;
     anim_state.mode = .Grid;
@@ -5172,6 +5182,7 @@ const ControlTestFixture = struct {
             try self.board.track(allocator, std.testing.io, session.id);
         }
         self.interaction.sessions = &self.sessions;
+        self.interaction.animations_enabled = true;
         self.interaction.views = &self.views;
         self.anim_state.mode = .Grid;
         self.anim_state.focused_session = 0;
@@ -5187,6 +5198,7 @@ const ControlTestFixture = struct {
     }
 
     fn context(self: *ControlTestFixture, animations_enabled: bool, now: i64) SpawnSessionContext {
+        self.interaction.animations_enabled = animations_enabled;
         return .{
             .allocator = std.testing.allocator,
             .io = std.testing.io,
@@ -5440,4 +5452,20 @@ test "settledViewMode maps every transition to the mode it ends in" {
     }
     try std.testing.expect(!isViewTransition(.Grid));
     try std.testing.expect(!isViewTransition(.Full));
+}
+
+test "reduced motion keeps attention and changes focus without scheduling waves" {
+    var fixture = ControlTestFixture{};
+    try fixture.init();
+    defer fixture.deinit();
+    const context = fixture.context(false, 1000);
+    fixture.interaction.setAttention(1, true, context.now);
+    try std.testing.expect(fixture.views[1].attention);
+    try std.testing.expectEqual(@as(i64, 0), fixture.views[1].wave_start_time);
+    var completion = control.Completion{};
+    handleFocusRequest(&context, .{ .instance_id = test_control_instance, .session_id = 12 }, &completion);
+    var parsed = try expectControlSuccess(&completion);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 2), fixture.anim_state.focused_session);
+    try std.testing.expectEqual(@as(i64, 0), fixture.views[2].nav_wave_start_time);
 }

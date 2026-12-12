@@ -1,8 +1,8 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
 const dpi = @import("../../dpi.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const font_cache = @import("../../font_cache.zig");
 const session_state = @import("../../session/state.zig");
 const text_render = @import("../text_render.zig");
@@ -27,7 +27,7 @@ const agent_items: [agent_count][]const u8 = blk: {
 const modal_width: c_int = 760;
 const modal_height: c_int = 620;
 const modal_margin: c_int = 28;
-const modal_radius: c_int = 14;
+const modal_radius = material.Radius.panel;
 const padding: c_int = 28;
 const title_height: c_int = 32;
 const field_height: c_int = 42;
@@ -524,12 +524,7 @@ pub const SelectionAgentOverlayComponent = struct {
         const selector = self.selectorRect(host, modal);
         self.renderStaticTexture(renderer, self.label_tex, label_x, selector.y - dpi.scale(24, host.ui_scale));
 
-        const selector_radius = dpi.scale(7, host.ui_scale);
-        _ = c.SDL_SetRenderDrawColor(renderer, host.theme.background.r, host.theme.background.g, host.theme.background.b, 255);
-        primitives.fillRoundedRect(renderer, selector, selector_radius);
-        const selector_border = if (self.selector_hovered) host.theme.accent else host.theme.foreground;
-        _ = c.SDL_SetRenderDrawColor(renderer, selector_border.r, selector_border.g, selector_border.b, if (self.selector_hovered) 255 else 120);
-        primitives.drawRoundedBorder(renderer, selector, selector_radius);
+        material.well(renderer, selector, dpi.scale(material.Radius.field, host.ui_scale), host.theme.background, if (self.selector_hovered) host.theme.accent else material.alpha(host.theme.foreground, 70), 1);
         if (self.agent_dropdown.labelTexture(self.agent_dropdown.selected)) |agent_tex| {
             self.renderStaticTexture(renderer, agent_tex, selector.x + dpi.scale(12, host.ui_scale), selector.y + @divFloor(selector.h - agent_tex.h, 2));
         }
@@ -563,7 +558,7 @@ pub const SelectionAgentOverlayComponent = struct {
                 .radius = dpi.scale(7, host.ui_scale),
                 .bg = .{ .r = host.theme.background.r, .g = host.theme.background.g, .b = host.theme.background.b, .a = 255 },
                 .border = .{ .r = host.theme.accent.r, .g = host.theme.accent.g, .b = host.theme.accent.b, .a = 255 },
-                .highlight = .{ .r = host.theme.selection.r, .g = host.theme.selection.g, .b = host.theme.selection.b, .a = 190 },
+                .highlight = host.theme.accent,
                 .text = host.theme.foreground,
                 .text_inset_x = dpi.scale(12, host.ui_scale),
             }) catch |err| {
@@ -573,12 +568,7 @@ pub const SelectionAgentOverlayComponent = struct {
     }
 
     fn renderPrompt(self: *SelectionAgentOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect) void {
-        const prompt_radius = dpi.scale(7, host.ui_scale);
-        _ = c.SDL_SetRenderDrawColor(renderer, host.theme.background.r, host.theme.background.g, host.theme.background.b, 255);
-        primitives.fillRoundedRect(renderer, rect, prompt_radius);
-        const border = if (self.prompt_focused) host.theme.accent else host.theme.foreground;
-        _ = c.SDL_SetRenderDrawColor(renderer, border.r, border.g, border.b, if (self.prompt_focused) 255 else 100);
-        primitives.drawRoundedBorder(renderer, rect, prompt_radius);
+        material.well(renderer, rect, dpi.scale(material.Radius.field, host.ui_scale), host.theme.background, if (self.prompt_focused) host.theme.accent else material.alpha(host.theme.foreground, 70), 1);
 
         const inner = dpi.scale(10, host.ui_scale);
         const text_x = rect.x + inner;
@@ -647,11 +637,7 @@ pub const SelectionAgentOverlayComponent = struct {
     }
 
     fn renderContextPreview(self: *SelectionAgentOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect) void {
-        const context_radius = dpi.scale(7, host.ui_scale);
-        _ = c.SDL_SetRenderDrawColor(renderer, host.theme.background.r, host.theme.background.g, host.theme.background.b, 255);
-        primitives.fillRoundedRect(renderer, rect, context_radius);
-        _ = c.SDL_SetRenderDrawColor(renderer, host.theme.foreground.r, host.theme.foreground.g, host.theme.foreground.b, 90);
-        primitives.drawRoundedBorder(renderer, rect, context_radius);
+        material.well(renderer, rect, dpi.scale(material.Radius.field, host.ui_scale), host.theme.background, material.alpha(host.theme.foreground, 70), 1);
 
         const inner = dpi.scale(10, host.ui_scale);
         const clip = c.SDL_Rect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
@@ -686,15 +672,7 @@ pub const SelectionAgentOverlayComponent = struct {
 
     fn renderLaunchButton(self: *SelectionAgentOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, modal: geom.Rect) void {
         const button = self.launchRect(host, modal);
-        fillPanel(renderer, button, .{
-            .r = host.theme.accent.r,
-            .g = host.theme.accent.g,
-            .b = host.theme.accent.b,
-            .a = 255,
-        });
-        if (self.launch_hovered) {
-            fillPanel(renderer, button, .{ .r = 255, .g = 255, .b = 255, .a = 30 });
-        }
+        material.control(renderer, button, dpi.scale(material.Radius.control, host.ui_scale), host.theme.accent, if (self.launch_hovered) 1 else 0, 1);
         if (self.launch_tex) |launch| {
             self.renderStaticTexture(renderer, launch, button.x + @divFloor(button.w - launch.w, 2), button.y + @divFloor(button.h - launch.h, 2));
         }
@@ -702,10 +680,7 @@ pub const SelectionAgentOverlayComponent = struct {
 
     fn renderCancelButton(self: *SelectionAgentOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, modal: geom.Rect) void {
         const button = self.cancelRect(host, modal);
-        fillPanel(renderer, button, host.theme.background);
-        if (self.cancel_hovered) {
-            fillPanel(renderer, button, .{ .r = 255, .g = 255, .b = 255, .a = 30 });
-        }
+        material.control(renderer, button, dpi.scale(material.Radius.control, host.ui_scale), host.theme.background, if (self.cancel_hovered) 1 else 0, 1);
         if (self.cancel_tex) |cancel| {
             self.renderStaticTexture(renderer, cancel, button.x + @divFloor(button.w - cancel.w, 2), button.y + @divFloor(button.h - cancel.h, 2));
         }
@@ -1080,19 +1055,6 @@ fn destroyTexture(texture: *?TextTexture) void {
         c.SDL_DestroyTexture(value.tex);
         texture.* = null;
     }
-}
-
-fn fillPanel(renderer: *c.SDL_Renderer, rect: geom.Rect, color: c.SDL_Color) void {
-    if (rect.w <= 0 or rect.h <= 0) return;
-    _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-    _ = c.SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a);
-    var fill = c.SDL_FRect{
-        .x = @floatFromInt(rect.x),
-        .y = @floatFromInt(rect.y),
-        .w = @floatFromInt(rect.w),
-        .h = @floatFromInt(rect.h),
-    };
-    _ = c.SDL_RenderFillRect(renderer, &fill);
 }
 
 fn destroyPromptLine(allocator: std.mem.Allocator, line: *PromptLine) void {

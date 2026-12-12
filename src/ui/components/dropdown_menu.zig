@@ -3,10 +3,10 @@
 //! dialog. Owns the committed `selected` index; callers react to a
 //! `.selected` event on click/Enter instead of tracking the pick themselves.
 
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const font_cache = @import("../../font_cache.zig");
 const text_render = @import("../text_render.zig");
 
@@ -36,6 +36,7 @@ pub const DropdownMenu = struct {
         bg: c.SDL_Color,
         border: c.SDL_Color,
         highlight: c.SDL_Color,
+        hovered: ?usize = null,
         text: c.SDL_Color,
         text_inset_x: c_int,
         /// Multiplies every color's alpha; 1.0 for a menu with no fade
@@ -185,20 +186,16 @@ pub const DropdownMenu = struct {
         try self.ensureLabels(renderer, cache, style.font_size, items, style.text);
 
         _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        setColor(renderer, style.bg, style.fade);
-        primitives.fillRoundedRect(renderer, rect, style.radius);
-        setColor(renderer, style.border, style.fade);
-        primitives.drawRoundedBorder(renderer, rect, style.radius);
-
+        material.well(renderer, rect, style.radius, style.bg, style.border, style.fade);
+        if (style.hovered) |hovered| {
+            if (hovered < items.len and self.active != hovered) {
+                const row = itemRect(rect, item_height, hovered);
+                material.row(renderer, material.inset(row, 2), style.radius, style.highlight, false, style.fade);
+            }
+        }
         if (self.active) |active| {
             const row = itemRect(rect, item_height, active);
-            setColor(renderer, style.highlight, style.fade);
-            _ = c.SDL_RenderFillRect(renderer, &c.SDL_FRect{
-                .x = @floatFromInt(row.x + 1),
-                .y = @floatFromInt(row.y),
-                .w = @floatFromInt(row.w - 2),
-                .h = @floatFromInt(row.h),
-            });
+            material.row(renderer, material.inset(row, 2), style.radius, style.highlight, true, style.fade);
         }
 
         for (items, 0..) |_, idx| {
@@ -223,10 +220,6 @@ pub const DropdownMenu = struct {
         self.tex_hash = 0;
     }
 };
-
-fn setColor(renderer: *c.SDL_Renderer, color: c.SDL_Color, fade: f32) void {
-    _ = c.SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, scaledAlpha(color.a, fade));
-}
 
 fn scaledAlpha(base: u8, fade: f32) u8 {
     const scaled = @as(f32, @floatFromInt(base)) * fade;

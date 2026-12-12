@@ -1,7 +1,7 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const dpi = @import("../../dpi.zig");
 const FirstFrameGuard = @import("../first_frame_guard.zig").FirstFrameGuard;
@@ -17,6 +17,8 @@ pub const FullscreenOverlay = struct {
     animation_state: AnimationState = .closed,
     animation_start_ms: i64 = 0,
     render_alpha: f32 = 1.0,
+    start_progress: f32 = 0,
+    animations_enabled: bool = true,
 
     scroll_offset: f32 = 0,
     max_scroll: f32 = 0,
@@ -26,7 +28,7 @@ pub const FullscreenOverlay = struct {
 
     pub const AnimationState = enum { closed, opening, open, closing };
 
-    pub const animation_duration_ms: i64 = 250;
+    pub const animation_duration_ms = easing.overlay_ms;
     pub const scale_from: f32 = 0.97;
     pub const scroll_speed: f32 = 40.0;
     pub const outer_margin: c_int = 40;
@@ -38,6 +40,7 @@ pub const FullscreenOverlay = struct {
     // --- Lifecycle ---
 
     pub fn show(self: *FullscreenOverlay, now_ms: i64) void {
+        self.start_progress = self.renderProgress(now_ms);
         self.visible = true;
         self.scroll_offset = 0;
         self.animation_state = .opening;
@@ -45,7 +48,15 @@ pub const FullscreenOverlay = struct {
         self.first_frame.markTransition();
     }
 
+    pub fn reopen(self: *FullscreenOverlay, now_ms: i64) void {
+        const offset = self.scroll_offset;
+        self.show(now_ms);
+        self.scroll_offset = offset;
+    }
+
     pub fn hide(self: *FullscreenOverlay, now_ms: i64) void {
+        if (!self.isShown()) return;
+        self.start_progress = self.renderProgress(now_ms);
         self.animation_state = .closing;
         self.animation_start_ms = now_ms;
         self.first_frame.markTransition();
@@ -65,14 +76,14 @@ pub const FullscreenOverlay = struct {
         const elapsed = now_ms - self.animation_start_ms;
         switch (self.animation_state) {
             .opening => {
-                if (elapsed >= animation_duration_ms) {
+                if (!self.animations_enabled or elapsed >= animation_duration_ms) {
                     self.animation_state = .open;
                     self.first_frame.markTransition();
                     return .became_open;
                 }
             },
             .closing => {
-                if (elapsed >= animation_duration_ms) {
+                if (!self.animations_enabled or elapsed >= animation_duration_ms) {
                     self.animation_state = .closed;
                     self.visible = false;
                     self.first_frame.markTransition();
@@ -87,18 +98,15 @@ pub const FullscreenOverlay = struct {
     // --- Animation ---
 
     pub fn animationProgress(self: *const FullscreenOverlay, now_ms: i64) f32 {
-        const elapsed = now_ms - self.animation_start_ms;
-        if (elapsed >= animation_duration_ms) return 1.0;
-        if (elapsed <= 0) return 0.0;
-        const t: f32 = @as(f32, @floatFromInt(elapsed)) / @as(f32, @floatFromInt(animation_duration_ms));
-        return easing.easeInOutCubic(t);
+        if (!self.animations_enabled) return 1;
+        return easing.progress(now_ms - self.animation_start_ms, animation_duration_ms);
     }
 
     pub fn renderProgress(self: *const FullscreenOverlay, now_ms: i64) f32 {
         const raw = self.animationProgress(now_ms);
         return switch (self.animation_state) {
-            .opening => raw,
-            .closing => 1.0 - raw,
+            .opening => self.start_progress + (1 - self.start_progress) * raw,
+            .closing => self.start_progress * (1.0 - raw),
             .open => 1.0,
             .closed => 0.0,
         };
@@ -211,18 +219,11 @@ pub const FullscreenOverlay = struct {
 
     pub fn renderFrame(self: *const FullscreenOverlay, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect, progress: f32) void {
         _ = self;
-        const radius: c_int = dpi.scale(12, host.ui_scale);
-
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const bg = host.theme.background;
-        const bg_alpha: u8 = @intFromFloat(240.0 * progress);
-        _ = c.SDL_SetRenderDrawColor(renderer, bg.r, bg.g, bg.b, bg_alpha);
-        primitives.fillRoundedRect(renderer, rect, radius);
-
-        const accent = host.theme.accent;
-        const border_alpha: u8 = @intFromFloat(180.0 * progress);
-        _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, border_alpha);
-        primitives.drawRoundedBorder(renderer, rect, radius);
+        const radius = dpi.scale(material.Radius.panel, host.ui_scale);
+        material.panel(renderer, rect, radius, material.alpha(host.theme.background, 250), host.ui_scale, progress);
+        var header = material.inset(rect, 1);
+        header.h = @min(header.h, dpi.scale(title_height, host.ui_scale));
+        material.face(renderer, header, radius - 1, material.alpha(host.theme.accent, 31), material.alpha(host.theme.accent, 0), progress);
     }
 
     pub fn renderTitleSeparator(renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect, progress: f32) void {
@@ -252,10 +253,9 @@ pub const FullscreenOverlay = struct {
 
         const fg = host.theme.foreground;
         const alpha: u8 = @intFromFloat(if (self.close_hovered) 255.0 * self.render_alpha else 160.0 * self.render_alpha);
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
+        material.control(renderer, btn_rect, @divFloor(btn_rect.w, 2), host.theme.selection, if (self.close_hovered) 1 else 0, self.render_alpha);
         _ = c.SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, alpha);
-
-        const cross_size: c_int = @divFloor(btn_rect.w * 6, 10);
+        const cross_size: c_int = @divFloor(btn_rect.w * 4, 10);
         const cross_x = btn_rect.x + @divFloor(btn_rect.w - cross_size, 2);
         const cross_y = btn_rect.y + @divFloor(btn_rect.h - cross_size, 2);
 
@@ -324,4 +324,44 @@ test "isShown is true from show until hide, not until the close animation ends" 
     try std.testing.expect(!overlay.isShown());
     _ = overlay.updateAnimation(1000 + FullscreenOverlay.animation_duration_ms);
     try std.testing.expect(!overlay.isShown());
+}
+
+test "reversing a full screen overlay keeps both scale and opacity continuous" {
+    var overlay: FullscreenOverlay = .{};
+    overlay.show(100);
+    const opening = overlay.renderProgress(150);
+    try std.testing.expect(opening > 0 and opening < 1);
+    overlay.hide(150);
+    try std.testing.expectApproxEqAbs(opening, overlay.renderProgress(150), 0.0001);
+    const closing = overlay.renderProgress(180);
+    try std.testing.expect(closing < opening);
+    overlay.show(180);
+    try std.testing.expectApproxEqAbs(closing, overlay.renderProgress(180), 0.0001);
+    try std.testing.expectEqual(@as(?AnimationEvent, .became_open), overlay.updateAnimation(500));
+    try std.testing.expectEqual(@as(f32, 1), overlay.renderProgress(500));
+}
+
+test "reduced motion settles lifecycle events on the first update" {
+    var overlay = FullscreenOverlay{ .animations_enabled = false };
+    overlay.show(1000);
+    try std.testing.expectEqual(@as(?AnimationEvent, .became_open), overlay.updateAnimation(1000));
+    overlay.first_frame.markDrawn();
+    try std.testing.expect(!overlay.wantsFrame());
+    overlay.hide(1001);
+    try std.testing.expectEqual(@as(?AnimationEvent, .became_closed), overlay.updateAnimation(1001));
+    try std.testing.expect(!overlay.isConsuming());
+    try std.testing.expect(overlay.wantsFrame());
+}
+
+test "reopening a closing document preserves the viewport and opacity" {
+    var overlay = FullscreenOverlay{};
+    overlay.show(0);
+    _ = overlay.updateAnimation(300);
+    overlay.scroll_offset = 227;
+    overlay.hide(310);
+    const opacity = overlay.renderProgress(350);
+    overlay.reopen(350);
+    try std.testing.expectEqual(opacity, overlay.renderProgress(350));
+    try std.testing.expectEqual(@as(f32, 227), overlay.scroll_offset);
+    try std.testing.expectEqual(AnimationEvent.became_open, overlay.updateAnimation(600).?);
 }

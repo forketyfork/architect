@@ -1,3 +1,5 @@
+const easing = @import("../../anim/easing.zig");
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const types = @import("../types.zig");
@@ -64,6 +66,7 @@ fn wrapLine(measurer: anytype, line: []const u8, max_width: c_int, out: []Segmen
 }
 
 pub const ToastComponent = struct {
+    animations_enabled: bool = true,
     allocator: std.mem.Allocator,
     start_time: i64 = 0,
     active: bool = false,
@@ -84,8 +87,6 @@ pub const ToastComponent = struct {
     const notification_font_size: c_int = 36;
     const notification_duration_ms: i64 = 2500;
     const notification_fade_start_ms: i64 = 1500;
-    const notification_bg_max_alpha: u8 = 200;
-    const notification_border_max_alpha: u8 = 180;
     const max_toast_lines: usize = 16;
     /// Space kept free on each side of the toast box, beyond its padding.
     const window_margin: c_int = 20;
@@ -164,25 +165,15 @@ pub const ToastComponent = struct {
 
         const padding: c_int = 30;
         const x = @divFloor(host.window_w - self.box_w, 2);
-        const y = padding;
-
-        const bg_rect = c.SDL_FRect{
-            .x = @as(f32, @floatFromInt(x - box_padding)),
-            .y = @as(f32, @floatFromInt(y - box_padding)),
-            .w = @as(f32, @floatFromInt(self.box_w + box_padding * 2)),
-            .h = @as(f32, @floatFromInt(self.box_h + box_padding * 2)),
+        const progress = if (self.animations_enabled) easing.progress(host.now_ms - self.start_time, easing.feedback_ms) else 1;
+        const y = padding - @as(c_int, @intFromFloat((1 - progress) * 12));
+        const box = @import("../../geom.zig").Rect{
+            .x = x - box_padding,
+            .y = y - box_padding,
+            .w = self.box_w + box_padding * 2,
+            .h = self.box_h + box_padding * 2,
         };
-
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const bg_alpha = @min(alpha, notification_bg_max_alpha);
-        const sel = host.theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, bg_alpha);
-        _ = c.SDL_RenderFillRect(renderer, &bg_rect);
-
-        const border_alpha = @min(alpha, notification_border_max_alpha);
-        const acc = host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, border_alpha);
-        _ = c.SDL_RenderRect(renderer, &bg_rect);
+        material.panel(renderer, box, @import("../../dpi.zig").scale(material.Radius.badge, host.ui_scale), material.alpha(host.theme.selection, 248), host.ui_scale, @as(f32, @floatFromInt(alpha)) / 255);
 
         var line_y = y;
         for (self.lines[0..self.line_count]) |line_opt| {

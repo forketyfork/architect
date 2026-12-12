@@ -8,6 +8,8 @@ const types = @import("../types.zig");
 pub const QuitBlockingOverlayComponent = struct {
     allocator: std.mem.Allocator,
     active: bool = false,
+    animations_enabled: bool = true,
+    first_frame: @import("../first_frame_guard.zig").FirstFrameGuard = .{},
 
     const shimmer_options = shimmer.Options{
         .base_alpha = 145,
@@ -36,6 +38,7 @@ pub const QuitBlockingOverlayComponent = struct {
     }
 
     pub fn setActive(self: *QuitBlockingOverlayComponent, active: bool) void {
+        if (self.active != active) self.first_frame.markTransition();
         self.active = active;
     }
 
@@ -74,11 +77,12 @@ pub const QuitBlockingOverlayComponent = struct {
 
     fn wantsFrame(self_ptr: *anyopaque, _: *const types.UiHost) bool {
         const self: *QuitBlockingOverlayComponent = @ptrCast(@alignCast(self_ptr));
-        return self.active;
+        return self.first_frame.wantsFrame() or (self.active and self.animations_enabled);
     }
 
     fn render(self_ptr: *anyopaque, host: *const types.UiHost, renderer: *c.SDL_Renderer, _: *types.UiAssets) void {
         const self: *QuitBlockingOverlayComponent = @ptrCast(@alignCast(self_ptr));
+        self.first_frame.markDrawn();
         if (!self.active) return;
         if (host.window_w <= 0 or host.window_h <= 0) return;
 
@@ -87,7 +91,7 @@ pub const QuitBlockingOverlayComponent = struct {
             .y = 0,
             .w = host.window_w,
             .h = host.window_h,
-        }, host.now_ms, shimmer_options);
+        }, if (self.animations_enabled) host.now_ms else 0, shimmer_options);
     }
 
     const vtable = UiComponent.VTable{
@@ -165,6 +169,12 @@ test "quit overlay wants frames only when active" {
     };
     try std.testing.expect(!QuitBlockingOverlayComponent.wantsFrame(&component, &host));
     component.setActive(true);
+    try std.testing.expect(QuitBlockingOverlayComponent.wantsFrame(&component, &host));
+    component.animations_enabled = false;
+    try std.testing.expect(QuitBlockingOverlayComponent.wantsFrame(&component, &host));
+    component.first_frame.markDrawn();
+    try std.testing.expect(!QuitBlockingOverlayComponent.wantsFrame(&component, &host));
+    component.setActive(false);
     try std.testing.expect(QuitBlockingOverlayComponent.wantsFrame(&component, &host));
 }
 

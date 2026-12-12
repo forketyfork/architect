@@ -61,6 +61,8 @@ test {
     _ = @import("font.zig");
     _ = @import("font_cache.zig");
     _ = @import("gfx/shimmer.zig");
+    _ = @import("gfx/material.zig");
+    _ = @import("anim/easing.zig");
     _ = @import("input/mapper.zig");
     _ = @import("logging.zig");
     _ = @import("metrics.zig");
@@ -82,6 +84,7 @@ test {
     _ = @import("ui/components/dropdown_menu.zig");
     _ = @import("ui/components/expanding_overlay.zig");
     _ = @import("ui/components/fullscreen_overlay.zig");
+    _ = @import("ui/components/glyph_badge.zig");
     _ = @import("ui/components/help_overlay.zig");
     _ = @import("ui/components/escape_hold.zig");
     _ = @import("ui/components/hotkey_indicator.zig");

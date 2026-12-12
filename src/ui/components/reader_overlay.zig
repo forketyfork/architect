@@ -1,7 +1,7 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 const dpi = @import("../../dpi.zig");
@@ -76,6 +76,7 @@ pub const ReaderOverlayComponent = struct {
     lines: std.ArrayList(markdown_renderer.RenderLine) = .empty,
 
     search_active: bool = false,
+    search_textures: search_utils.SearchTextures = .{},
     search: text_edit.TextInput = .{ .separators = text_edit.prose_separators, .accepts = text_edit.isSingleLineChar },
     matches: std.ArrayList(SearchMatch) = .empty,
     selected_match: ?usize = null,
@@ -117,8 +118,8 @@ pub const ReaderOverlayComponent = struct {
                 return .closed;
             },
             .closing => {
-                self.hide(now_ms);
-                return .closed;
+                self.overlay.reopen(now_ms);
+                return .opened;
             },
             .closed => {},
         }
@@ -161,6 +162,7 @@ pub const ReaderOverlayComponent = struct {
         self.clearContent();
         self.blocks.deinit(self.allocator);
         self.lines.deinit(self.allocator);
+        self.search_textures.deinit(self.allocator);
         self.search.deinit(self.allocator);
         self.matches.deinit(self.allocator);
         self.link_hits.deinit(self.allocator);
@@ -671,6 +673,9 @@ pub const ReaderOverlayComponent = struct {
         }
 
         if (self.overlay.animation_state == .closing) {
+            if (event.type == c.SDL_EVENT_KEY_DOWN and !event.key.repeat and event.key.key == c.SDLK_R and
+                event.key.mod & c.SDL_KMOD_GUI != 0 and event.key.mod & (c.SDL_KMOD_CTRL | c.SDL_KMOD_ALT) == 0)
+                self.overlay.reopen(host.now_ms);
             return switch (event.type) {
                 c.SDL_EVENT_KEY_DOWN, c.SDL_EVENT_KEY_UP, c.SDL_EVENT_TEXT_INPUT, c.SDL_EVENT_TEXT_EDITING, c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP, c.SDL_EVENT_MOUSE_WHEEL, c.SDL_EVENT_MOUSE_MOTION => true,
                 else => false,
@@ -1587,20 +1592,13 @@ pub const ReaderOverlayComponent = struct {
 
     fn renderSearchBar(self: *ReaderOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, overlay_rect: geom.Rect, font_cache: *FontCache) !void {
         const rect = searchBarRect(host, overlay_rect);
-        try search_utils.renderSearchBar(self.allocator, renderer, host, rect, font_cache, &self.search, self.matches.items.len, self.selected_match);
+        try search_utils.renderSearchBar(&self.search_textures, self.allocator, renderer, host, rect, font_cache, &self.search, self.matches.items.len, self.selected_match);
     }
 
     fn renderJumpButton(self: *ReaderOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, overlay_rect: geom.Rect, font_cache: *FontCache) !void {
         const rect = jumpButtonRect(host, overlay_rect);
 
-        const btn_radius = dpi.scale(6, host.ui_scale);
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        _ = c.SDL_SetRenderDrawColor(renderer, host.theme.accent.r, host.theme.accent.g, host.theme.accent.b, 210);
-        primitives.fillRoundedRect(renderer, rect, btn_radius);
-        if (self.jump_button_hovered) {
-            _ = c.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 25);
-            primitives.fillRoundedRect(renderer, rect, btn_radius);
-        }
+        material.control(renderer, rect, dpi.scale(material.Radius.control, host.ui_scale), host.theme.accent, if (self.jump_button_hovered) 1 else 0, self.overlay.render_alpha);
 
         const fonts = try font_cache.get(dpi.scale(13, host.ui_scale));
         try self.jump_button_label.ensure(renderer, fonts.bold orelse fonts.regular, "Jump to bottom", host.theme.background);

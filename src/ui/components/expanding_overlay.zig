@@ -1,3 +1,6 @@
+const c = @import("../../c.zig");
+const Theme = @import("../../colors.zig").Theme;
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const geom = @import("../../geom.zig");
 const easing = @import("../../anim/easing.zig");
@@ -5,6 +8,8 @@ const dpi = @import("../../dpi.zig");
 
 pub const ExpandingOverlay = struct {
     state: State = .Closed,
+    animations_enabled: bool = true,
+    hover: easing.Response = .{},
     start_time: i64 = 0,
     start_size: c_int,
     target_size: c_int,
@@ -43,6 +48,55 @@ pub const ExpandingOverlay = struct {
         };
     }
 
+    pub fn renderSurface(self: *const ExpandingOverlay, renderer: *c.SDL_Renderer, rect_px: geom.Rect, theme: *const Theme, scale: f32) void {
+        if (self.state == .Expanding and rect_px.w == dpi.scale(self.small_size, scale)) {
+            material.well(renderer, rect_px, dpi.scale(material.Radius.badge, scale), theme.selection, theme.accent, 1);
+        } else if (self.state == .Closed) {
+            material.badge(renderer, rect_px, theme, scale, self.hover.value);
+        } else {
+            material.panel(renderer, rect_px, dpi.scale(material.Radius.panel, scale), material.alpha(theme.selection, 250), scale, 1);
+        }
+    }
+
+    /// Reveal the final layout under the moving edge. Text never reflows or
+    /// changes font size as a shortcut expands.
+    pub fn contentRect(self: *const ExpandingOverlay, current: geom.Rect, scale: f32) geom.Rect {
+        const width = dpi.scale(self.large_size, scale);
+        return .{
+            .x = current.x + current.w - width,
+            .y = current.y,
+            .w = width,
+            .h = if (self.content_height == 0) width else self.content_height,
+        };
+    }
+
+    pub const Clip = struct {
+        renderer: *c.SDL_Renderer,
+        previous: ?c.SDL_Rect = null,
+
+        pub fn restore(self: Clip) void {
+            if (!c.SDL_SetRenderClipRect(self.renderer, if (self.previous) |*rect_px| rect_px else null))
+                std.log.err("failed to restore popover clip: {s}", .{c.SDL_GetError()});
+        }
+    };
+
+    pub fn clipContent(self: *const ExpandingOverlay, renderer: *c.SDL_Renderer, current: geom.Rect, scale: f32) ?Clip {
+        if (!self.isAnimating()) return null;
+        var saved = Clip{ .renderer = renderer };
+        if (c.SDL_RenderClipEnabled(renderer)) {
+            var previous: c.SDL_Rect = undefined;
+            if (!c.SDL_GetRenderClipRect(renderer, &previous)) {
+                std.log.err("failed to read popover clip: {s}", .{c.SDL_GetError()});
+                return null;
+            }
+            saved.previous = previous;
+        }
+        const clip = material.inset(current, dpi.scale(5, scale));
+        if (!c.SDL_SetRenderClipRect(renderer, &.{ .x = clip.x, .y = clip.y, .w = @max(0, clip.w), .h = @max(0, clip.h) }))
+            std.log.err("failed to clip popover: {s}", .{c.SDL_GetError()});
+        return saved;
+    }
+
     pub fn setContentHeight(self: *ExpandingOverlay, height: c_int) void {
         self.content_height = height;
     }
@@ -54,9 +108,9 @@ pub const ExpandingOverlay = struct {
     }
 
     pub fn startExpanding(self: *ExpandingOverlay, now: i64) void {
+        self.start_size = if (self.isAnimating()) self.unscaledSize(now) else self.small_size;
         self.state = .Expanding;
         self.start_time = now;
-        self.start_size = self.small_size;
         self.target_size = self.large_size;
     }
 
@@ -64,7 +118,7 @@ pub const ExpandingOverlay = struct {
     /// currently has, so an interrupted expand reverses instead of snapping to
     /// full size first.
     pub fn startCollapsing(self: *ExpandingOverlay, now: i64) void {
-        const from = if (self.state == .Expanding) self.unscaledSize(now) else self.large_size;
+        const from = if (self.isAnimating()) self.unscaledSize(now) else self.large_size;
         self.state = .Collapsing;
         self.start_time = now;
         self.start_size = from;
@@ -93,13 +147,12 @@ pub const ExpandingOverlay = struct {
 
     fn isComplete(self: *const ExpandingOverlay, now: i64) bool {
         const elapsed = now - self.start_time;
-        return elapsed >= self.duration_ms;
+        return !self.animations_enabled or elapsed >= self.duration_ms;
     }
 
     fn unscaledSize(self: *const ExpandingOverlay, now: i64) c_int {
-        const elapsed = now - self.start_time;
-        const progress = @min(1.0, @as(f32, @floatFromInt(elapsed)) / @as(f32, @floatFromInt(self.duration_ms)));
-        const eased = easing.easeInOutCubic(progress);
+        if (!self.animations_enabled) return self.target_size;
+        const eased = easing.progress(now - self.start_time, self.duration_ms);
         const size_diff = self.target_size - self.start_size;
         return self.start_size + @as(c_int, @intFromFloat(@as(f32, @floatFromInt(size_diff)) * eased));
     }
@@ -208,6 +261,33 @@ test "layout position keeps the expanded overlay right edge anchored" {
     overlay.startExpanding(0);
 
     const rect = overlay.rect(100, 800, 800, 1.0);
-    try std.testing.expectEqual(@as(c_int, 420), rect.x);
+    try std.testing.expect(rect.x > 240 and rect.x < 420);
+    const content = overlay.contentRect(rect, 1);
+    try std.testing.expectEqual(overlay.rect(200, 800, 800, 1), content);
     try std.testing.expectEqual(@as(c_int, 640), rect.x + rect.w);
+}
+
+test "a popover can reopen during collapse without jumping to the badge" {
+    var overlay = ExpandingOverlay.init(0, 20, 40, 400, 200);
+    overlay.setContentHeight(260);
+    overlay.startExpanding(0);
+    _ = overlay.settle(200);
+    overlay.startCollapsing(210);
+    const mid = overlay.rect(270, 1000, 800, 1);
+    try std.testing.expect(mid.w > 40 and mid.w < 400);
+    overlay.startExpanding(270);
+    try std.testing.expectEqual(mid, overlay.rect(270, 1000, 800, 1));
+    try std.testing.expectEqual(@as(?ExpandingOverlay.State, .Open), overlay.settle(470));
+    try std.testing.expectEqual(@as(c_int, 260), overlay.rect(470, 1000, 800, 1).h);
+}
+
+test "reduced motion opens and closes a popover in one update" {
+    var overlay = ExpandingOverlay.init(0, 20, 40, 400, 180);
+    overlay.animations_enabled = false;
+    overlay.startExpanding(20);
+    try std.testing.expectEqual(ExpandingOverlay.State.Open, overlay.settle(20).?);
+    try std.testing.expectEqual(@as(c_int, 800), overlay.currentSize(20, 2));
+    overlay.startCollapsing(21);
+    try std.testing.expectEqual(ExpandingOverlay.State.Closed, overlay.settle(21).?);
+    try std.testing.expect(!overlay.isAnimating());
 }

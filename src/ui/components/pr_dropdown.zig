@@ -2,7 +2,6 @@ const std = @import("std");
 const c = @import("../../c.zig");
 const colors = @import("../../colors.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const text_edit = @import("../text_edit.zig");
 const UiComponent = @import("../component.zig").UiComponent;
@@ -62,6 +61,7 @@ pub const PRDropdownComponent = struct {
     is_github_repo: bool = false,
     current_branch: ?[]const u8 = null,
     current_pr_number: ?u32 = null,
+    badge: view.PrBadge = .{},
 
     // Fetched PRs (owned by this component)
     prs: std.ArrayList(PullRequest) = .empty,
@@ -78,6 +78,7 @@ pub const PRDropdownComponent = struct {
     filtered_indices: std.ArrayList(usize) = .empty,
     selected_index: usize = 0,
     hovered_entry: ?usize = null,
+    search_textures: search_utils.SearchTextures = .{},
     search_query: text_edit.TextInput = .{ .separators = text_edit.path_separators, .accepts = text_edit.isSingleLineChar },
 
     // Rendering cache
@@ -85,13 +86,12 @@ pub const PRDropdownComponent = struct {
     escape_pressed: bool = false,
     focused_busy: bool = false,
     pill_interactive: bool = true,
-    flow_animation_start_ms: i64 = 0,
 
     pub const button_size_small: c_int = 40;
     pub const button_size_large: c_int = 480;
     pub const component_z_index: i32 = 999;
     const button_margin: c_int = 20;
-    const button_animation_duration_ms: i64 = 200;
+    const button_animation_duration_ms = @import("../../anim/easing.zig").popover_ms;
     const line_height: c_int = 28;
     const max_display: usize = 10;
     const search_bar_height: c_int = 28;
@@ -121,6 +121,8 @@ pub const PRDropdownComponent = struct {
         self.clearPrs();
         self.prs.deinit(self.allocator);
         self.filtered_indices.deinit(self.allocator);
+        self.badge.glyph.deinit();
+        self.search_textures.deinit(self.allocator);
         self.search_query.deinit(self.allocator);
         if (self.last_cwd_seen) |s| self.allocator.free(s);
         if (self.repo_root) |s| self.allocator.free(s);
@@ -345,11 +347,8 @@ pub const PRDropdownComponent = struct {
         // Advance the expand/collapse animation state machine.
         if (self.overlay.settle(host.now_ms)) |settled| {
             self.first_frame.markTransition();
-            if (settled == .Open) {
-                self.flow_animation_start_ms = host.now_ms;
-            } else {
+            if (settled == .Closed) {
                 self.hovered_entry = null;
-                self.flow_animation_start_ms = 0;
             }
         }
     }
@@ -360,16 +359,7 @@ pub const PRDropdownComponent = struct {
         if (!self.pillVisible(ui_host)) return;
 
         const rect = self.overlay.rect(ui_host.now_ms, ui_host.window_w, ui_host.window_h, ui_host.ui_scale);
-        const radius: c_int = 8;
-
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const sel = ui_host.theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 245);
-        primitives.fillRoundedRect(renderer, rect, radius);
-
-        const accent = ui_host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, 255);
-        primitives.drawRoundedBorder(renderer, rect, radius);
+        self.overlay.renderSurface(renderer, rect, ui_host.theme, ui_host.ui_scale);
 
         if (self.overlay.state != .Closed) {
             if (view.ensureCache(self.renderState(), &self.cache, renderer, ui_host.ui_scale, assets, ui_host.theme)) |cache| {
@@ -377,20 +367,24 @@ pub const PRDropdownComponent = struct {
             }
         }
 
-        switch (self.overlay.state) {
-            .Closed, .Collapsing, .Expanding => view.renderGlyph(renderer, rect, ui_host.ui_scale, self.current_pr_number, assets, ui_host.theme),
-            .Open => if (self.cache) |cache| view.renderOverlay(
-                renderer,
-                ui_host,
-                rect,
-                ui_host.ui_scale,
-                assets,
-                ui_host.theme,
-                cache,
-                self.renderState(),
-                self.flow_animation_start_ms,
-            ),
+        if (self.overlay.state == .Closed) {
+            self.badge.setNumber(self.current_pr_number);
+            self.badge.glyph.render(self.allocator, renderer, rect, ui_host.ui_scale, assets, ui_host.theme);
+            return;
         }
+        const content = self.overlay.contentRect(rect, ui_host.ui_scale);
+        const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
+        defer if (clip) |saved| saved.restore();
+        if (self.cache) |cache| view.renderOverlay(
+            renderer,
+            ui_host,
+            content,
+            ui_host.ui_scale,
+            assets,
+            ui_host.theme,
+            cache,
+            self.renderState(),
+        );
     }
 
     fn entryIndexAtPoint(self: *PRDropdownComponent, host: *const types.UiHost, y: c_int) ?usize {
@@ -436,7 +430,6 @@ pub const PRDropdownComponent = struct {
         self.search_query.clear();
         self.refilter();
         self.hovered_entry = null;
-        self.flow_animation_start_ms = 0;
     }
 
     fn fetchIsStale(self: *PRDropdownComponent, now_ms: i64) bool {
@@ -697,6 +690,7 @@ pub const PRDropdownComponent = struct {
             .prs = self.prs.items,
             .filtered_indices = self.filtered_indices.items,
             .search_query = &self.search_query,
+            .search_textures = &self.search_textures,
             .selected_index = self.selected_index,
             .hovered_entry = self.hovered_entry,
             .fetch_status = self.fetch_status,
@@ -826,7 +820,6 @@ test "busy update immediately closes the PR picker" {
     component.overlay.state = .Open;
     component.escape_pressed = true;
     component.hovered_entry = 0;
-    component.flow_animation_start_ms = 123;
     try component.search_query.buf.appendSlice(testing.allocator, "before");
 
     var actions = types.UiActionQueue.init(testing.allocator);
@@ -841,7 +834,6 @@ test "busy update immediately closes the PR picker" {
     try testing.expectEqualStrings("", component.search_query.text());
     try testing.expectEqual(@as(?usize, null), component.hovered_entry);
     try testing.expect(component.escape_pressed);
-    try testing.expectEqual(@as(i64, 0), component.flow_animation_start_ms);
 
     var escape_release = keyUpEvent(c.SDLK_ESCAPE);
     try testing.expect(PRDropdownComponent.handleEvent(&component, &host, &escape_release, &actions));

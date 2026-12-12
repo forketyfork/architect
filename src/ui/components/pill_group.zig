@@ -17,7 +17,7 @@ const pill_count: usize = 4;
 const pill_size: c_int = 40;
 const pill_margin: c_int = 20;
 const pill_spacing: c_int = 20;
-const pill_animation_duration_ms: i64 = 200;
+const pill_animation_duration_ms = easing.popover_ms;
 
 const PillKind = enum(usize) {
     pull_request,
@@ -145,13 +145,7 @@ const PillLayout = struct {
     }
 
     fn applyEasedPositions(self: *PillLayout, now_ms: i64, entering_only: bool) void {
-        const elapsed = now_ms - self.start_time;
-        const clamped_elapsed: i64 = @max(@as(i64, 0), elapsed);
-        const progress: f32 = @min(
-            @as(f32, 1.0),
-            @as(f32, @floatFromInt(clamped_elapsed)) / @as(f32, @floatFromInt(pill_animation_duration_ms)),
-        );
-        const eased = easing.easeInOutCubic(progress);
+        const eased = easing.progress(now_ms - self.start_time, pill_animation_duration_ms);
 
         for (0..pill_count) |idx| {
             if (self.entering[idx] != entering_only) continue;
@@ -190,10 +184,7 @@ pub const PillGroupComponent = struct {
     pr_dropdown: *PRDropdownComponent,
     layout: PillLayout = .{},
     first_frame: FirstFrameGuard = .{},
-    last_help_state: ExpandingOverlay.State = .Closed,
-    last_recent_folders_state: ExpandingOverlay.State = .Closed,
-    last_worktree_state: ExpandingOverlay.State = .Closed,
-    last_pr_state: ExpandingOverlay.State = .Closed,
+    was_open: [pill_count]bool = @splat(false),
     pointer_blocked: bool = false,
 
     pub const component_z_index: i32 = 1001;
@@ -248,8 +239,10 @@ pub const PillGroupComponent = struct {
                 if (self.pointer_blocked) return true;
                 const mouse_x: c_int = @intFromFloat(event.motion.x);
                 const mouse_y: c_int = @intFromFloat(event.motion.y);
+                self.updateHover(host, mouse_x, mouse_y);
                 return self.containsEnteringPill(host, mouse_x, mouse_y);
             },
+            c.SDL_EVENT_WINDOW_FOCUS_LOST, c.SDL_EVENT_WINDOW_MOUSE_LEAVE => self.updateHover(host, -1, -1),
             else => {},
         }
 
@@ -282,63 +275,18 @@ pub const PillGroupComponent = struct {
     fn update(self_ptr: *anyopaque, host: *const types.UiHost, _: *types.UiActionQueue) void {
         const self: *PillGroupComponent = @ptrCast(@alignCast(self_ptr));
 
-        const help_state = self.help.overlay.state;
-        const recent_folders_state = self.recent_folders.overlay.state;
-        const worktree_state = self.worktree.overlay.state;
-        const pr_state = self.pr_dropdown.overlay.state;
-
-        const help_started_expanding = self.last_help_state != .Expanding and help_state == .Expanding;
-        const recent_folders_started_expanding = self.last_recent_folders_state != .Expanding and recent_folders_state == .Expanding;
-        const worktree_started_expanding = self.last_worktree_state != .Expanding and worktree_state == .Expanding;
-        const pr_started_expanding = self.last_pr_state != .Expanding and pr_state == .Expanding;
-
-        // When one overlay starts expanding, collapse the others
-        if (help_started_expanding) {
-            if (recent_folders_state.isOpenOrOpening()) {
-                self.recent_folders.overlay.startCollapsing(host.now_ms);
+        const pills = self.overlays();
+        for (pills, 0..) |pill, index| {
+            if (!pill.state.isOpenOrOpening() or self.was_open[index]) continue;
+            for (pills) |other| {
+                if (other != pill and other.state.isOpenOrOpening()) other.startCollapsing(host.now_ms);
             }
-            if (worktree_state.isOpenOrOpening()) {
-                self.worktree.overlay.startCollapsing(host.now_ms);
-            }
-            if (pr_state == .Open or pr_state == .Expanding) {
-                self.pr_dropdown.overlay.startCollapsing(host.now_ms);
-            }
+            break;
         }
-
-        if (recent_folders_started_expanding) {
-            if (help_state.isOpenOrOpening()) {
-                self.help.overlay.startCollapsing(host.now_ms);
-            }
-            if (worktree_state.isOpenOrOpening()) {
-                self.worktree.overlay.startCollapsing(host.now_ms);
-            }
-            if (pr_state == .Open or pr_state == .Expanding) {
-                self.pr_dropdown.overlay.startCollapsing(host.now_ms);
-            }
-        }
-
-        if (worktree_started_expanding) {
-            if (help_state.isOpenOrOpening()) {
-                self.help.overlay.startCollapsing(host.now_ms);
-            }
-            if (recent_folders_state.isOpenOrOpening()) {
-                self.recent_folders.overlay.startCollapsing(host.now_ms);
-            }
-            if (pr_state == .Open or pr_state == .Expanding) {
-                self.pr_dropdown.overlay.startCollapsing(host.now_ms);
-            }
-        }
-
-        if (pr_started_expanding) {
-            if (help_state == .Open or help_state == .Expanding) {
-                self.help.overlay.startCollapsing(host.now_ms);
-            }
-            if (recent_folders_state == .Open or recent_folders_state == .Expanding) {
-                self.recent_folders.overlay.startCollapsing(host.now_ms);
-            }
-            if (worktree_state == .Open or worktree_state == .Expanding) {
-                self.worktree.overlay.startCollapsing(host.now_ms);
-            }
+        for (pills, 0..) |pill, index| {
+            self.was_open[index] = pill.state.isOpenOrOpening();
+            if (pill.state != .Closed) pill.hover.retarget(0, host.now_ms, false);
+            if (pill.hover.update(host.now_ms)) self.first_frame.markTransition();
         }
 
         const visible = [pill_count]bool{
@@ -350,12 +298,23 @@ pub const PillGroupComponent = struct {
         if (self.layout.update(host.now_ms, host.window_w, host.ui_scale, visible)) {
             self.first_frame.markTransition();
         }
+        if (!self.help.overlay.animations_enabled and self.layout.animating) {
+            _ = self.layout.finishAnimation();
+            self.first_frame.markTransition();
+        }
         self.applyLayout();
+    }
 
-        self.last_help_state = help_state;
-        self.last_recent_folders_state = recent_folders_state;
-        self.last_worktree_state = worktree_state;
-        self.last_pr_state = pr_state;
+    fn overlays(self: *PillGroupComponent) [pill_count]*ExpandingOverlay {
+        return .{ &self.pr_dropdown.overlay, &self.worktree.overlay, &self.recent_folders.overlay, &self.help.overlay };
+    }
+
+    fn updateHover(self: *PillGroupComponent, host: *const types.UiHost, x: c_int, y: c_int) void {
+        for (self.overlays(), 0..) |pill, index| {
+            const inside = self.layout.visible[index] and !self.layout.entering[index] and pill.state == .Closed and
+                geom.containsPoint(pill.rect(host.now_ms, host.window_w, host.window_h, host.ui_scale), x, y);
+            pill.hover.retarget(if (inside) 1 else 0, host.now_ms, pill.animations_enabled);
+        }
     }
 
     fn applyLayout(self: *PillGroupComponent) void {
@@ -415,11 +374,11 @@ test "pill layout eases remaining pills into new positions" {
 
     const without_worktree = [pill_count]bool{ true, false, true, true };
     _ = layout.update(0, 800, 1.0, without_worktree);
-    _ = layout.update(100, 800, 1.0, without_worktree);
-    try std.testing.expectEqual(@as(c_int, 590), layout.currentX(.pull_request));
+    _ = layout.update(@divFloor(pill_animation_duration_ms, 2), 800, 1.0, without_worktree);
+    try std.testing.expect(layout.currentX(.pull_request) > 590 and layout.currentX(.pull_request) < 620);
     try std.testing.expect(layout.animating);
 
-    _ = layout.update(200, 800, 1.0, without_worktree);
+    _ = layout.update(pill_animation_duration_ms, 800, 1.0, without_worktree);
     try std.testing.expectEqual(@as(c_int, 620), layout.currentX(.pull_request));
     try std.testing.expect(!layout.animating);
 }
@@ -445,18 +404,18 @@ test "pill layout eases a newly available pill into the compact row" {
 
     const pull_request_and_help = [pill_count]bool{ true, false, false, true };
     _ = layout.update(0, 800, 1.0, pull_request_and_help);
-    _ = layout.update(100, 800, 1.0, pull_request_and_help);
+    _ = layout.update(@divFloor(pill_animation_duration_ms, 2), 800, 1.0, pull_request_and_help);
 
     try std.testing.expectEqual(@as(c_int, 840), layout.currentX(.pull_request));
     try std.testing.expectEqual(@as(c_int, 740), layout.currentX(.help));
 
-    _ = layout.update(200, 800, 1.0, pull_request_and_help);
+    _ = layout.update(pill_animation_duration_ms, 800, 1.0, pull_request_and_help);
     try std.testing.expectEqual(@as(c_int, 840), layout.currentX(.pull_request));
 
-    _ = layout.update(300, 800, 1.0, pull_request_and_help);
-    try std.testing.expectEqual(@as(c_int, 760), layout.currentX(.pull_request));
+    _ = layout.update(pill_animation_duration_ms + @divFloor(pill_animation_duration_ms, 2), 800, 1.0, pull_request_and_help);
+    try std.testing.expect(layout.currentX(.pull_request) > 680 and layout.currentX(.pull_request) < 760);
 
-    _ = layout.update(400, 800, 1.0, pull_request_and_help);
+    _ = layout.update(2 * pill_animation_duration_ms, 800, 1.0, pull_request_and_help);
     try std.testing.expectEqual(@as(c_int, 680), layout.currentX(.pull_request));
 }
 
@@ -467,19 +426,19 @@ test "pill layout stages a newly available pill outside the occupied row" {
 
     const with_recent_folders = [pill_count]bool{ true, false, true, true };
     _ = layout.update(0, 800, 1.0, with_recent_folders);
-    _ = layout.update(100, 800, 1.0, with_recent_folders);
+    _ = layout.update(@divFloor(pill_animation_duration_ms, 2), 800, 1.0, with_recent_folders);
 
     try std.testing.expectEqual(@as(c_int, 840), layout.currentX(.recent_folders));
-    try std.testing.expectEqual(@as(c_int, 650), layout.currentX(.pull_request));
+    try std.testing.expect(layout.currentX(.pull_request) > 620 and layout.currentX(.pull_request) < 650);
 
-    _ = layout.update(200, 800, 1.0, with_recent_folders);
+    _ = layout.update(pill_animation_duration_ms, 800, 1.0, with_recent_folders);
     try std.testing.expectEqual(@as(c_int, 840), layout.currentX(.recent_folders));
     try std.testing.expectEqual(@as(c_int, 620), layout.currentX(.pull_request));
 
-    _ = layout.update(300, 800, 1.0, with_recent_folders);
-    try std.testing.expectEqual(@as(c_int, 760), layout.currentX(.recent_folders));
+    _ = layout.update(pill_animation_duration_ms + @divFloor(pill_animation_duration_ms, 2), 800, 1.0, with_recent_folders);
+    try std.testing.expect(layout.currentX(.recent_folders) > 680 and layout.currentX(.recent_folders) < 760);
 
-    _ = layout.update(400, 800, 1.0, with_recent_folders);
+    _ = layout.update(2 * pill_animation_duration_ms, 800, 1.0, with_recent_folders);
     try std.testing.expectEqual(@as(c_int, 680), layout.currentX(.recent_folders));
     try std.testing.expectEqual(@as(c_int, 620), layout.currentX(.pull_request));
 }
@@ -560,4 +519,36 @@ test "pill group blocks clicks on entering pills" {
     event.button.y = 500;
     try std.testing.expect(PillGroupComponent.handleEvent(&group, &host, &event, &actions));
     try std.testing.expect(!group.pointer_blocked);
+}
+
+test "hover follows visible stationary shortcuts and clears on leave" {
+    var help: HelpOverlayComponent = undefined;
+    var recent: RecentFoldersOverlayComponent = undefined;
+    var work: WorktreeOverlayComponent = undefined;
+    var pr: PRDropdownComponent = undefined;
+    var group = PillGroupComponent{
+        .allocator = std.testing.allocator,
+        .help = &help,
+        .recent_folders = &recent,
+        .worktree = &work,
+        .pr_dropdown = &pr,
+    };
+    var host: types.UiHost = undefined;
+    host.window_w = 800;
+    host.window_h = 600;
+    host.ui_scale = 1;
+    host.now_ms = 0;
+    for (group.overlays(), 0..) |pill, i| pill.* = ExpandingOverlay.init(3 - i, 20, 40, 400, 180);
+    _ = group.layout.update(0, 800, 1, .{ false, false, true, true });
+    group.applyLayout();
+    group.updateHover(&host, 755, 30);
+    try std.testing.expect(help.overlay.hover.update(easing.feedback_ms));
+    try std.testing.expectEqual(@as(f32, 1), help.overlay.hover.value);
+    try std.testing.expect(!recent.overlay.hover.active());
+    host.now_ms = 500;
+    group.layout.entering[@backingInt(PillKind.recent_folders)] = true;
+    group.updateHover(&host, 692, 30);
+    try std.testing.expect(!recent.overlay.hover.active());
+    try std.testing.expect(help.overlay.hover.update(800));
+    try std.testing.expectEqual(@as(f32, 0), help.overlay.hover.value);
 }

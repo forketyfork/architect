@@ -1,3 +1,4 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const types = @import("../types.zig");
@@ -27,7 +28,6 @@ pub const MetricsOverlayComponent = struct {
     const padding: c_int = 10;
     const bg_padding: c_int = 8;
     const bg_alpha: u8 = 180;
-    const border_alpha: u8 = 120;
     const max_lines: usize = 11;
     const max_line_length: usize = 64;
 
@@ -141,21 +141,12 @@ pub const MetricsOverlayComponent = struct {
         const x = host.window_w - text_width - padding - bg_padding;
         const y = host.window_h - text_height - padding - bg_padding;
 
-        const bg_rect = c.SDL_FRect{
-            .x = @as(f32, @floatFromInt(x - bg_padding)),
-            .y = @as(f32, @floatFromInt(y - bg_padding)),
-            .w = @as(f32, @floatFromInt(text_width + bg_padding * 2)),
-            .h = @as(f32, @floatFromInt(text_height + bg_padding * 2)),
-        };
-
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const sel = host.theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, bg_alpha);
-        _ = c.SDL_RenderFillRect(renderer, &bg_rect);
-
-        const acc = host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, border_alpha);
-        _ = c.SDL_RenderRect(renderer, &bg_rect);
+        material.panel(renderer, .{
+            .x = x - bg_padding,
+            .y = y - bg_padding,
+            .w = text_width + bg_padding * 2,
+            .h = text_height + bg_padding * 2,
+        }, @import("../../dpi.zig").scale(material.Radius.badge, host.ui_scale), material.alpha(host.theme.selection, bg_alpha), host.ui_scale, 1);
 
         _ = c.SDL_SetTextureBlendMode(texture, c.SDL_BLENDMODE_BLEND);
         const dest_rect = c.SDL_FRect{

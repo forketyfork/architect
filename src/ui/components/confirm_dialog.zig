@@ -1,12 +1,13 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const colors = @import("../../colors.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 const dpi = @import("../../dpi.zig");
 const font_cache = @import("../../font_cache.zig");
+const button = @import("button.zig");
 const modal_frame = @import("modal_frame.zig");
 
 const log = std.log.scoped(.confirm_dialog);
@@ -19,8 +20,7 @@ pub const ConfirmDialogComponent = struct {
     visible: bool = false,
     dirty: bool = true,
     escape_pressed: bool = false,
-    cancel_hovered: bool = false,
-    confirm_hovered: bool = false,
+    pointer: button.DialogPointer = .{},
 
     title_text: []const u8 = "",
     message_text: []const u8 = "",
@@ -47,7 +47,7 @@ pub const ConfirmDialogComponent = struct {
 
     const modal_width: c_int = 520;
     const modal_height: c_int = 220;
-    const modal_radius: c_int = 12;
+    const modal_radius = material.Radius.panel;
     const padding: c_int = 24;
     const title_size: c_int = 22;
     const body_size: c_int = 16;
@@ -89,6 +89,7 @@ pub const ConfirmDialogComponent = struct {
         on_confirm: types.UiAction,
     ) void {
         self.visible = true;
+        self.pointer = .{};
         self.escape_pressed = false;
         self.title_text = title;
         self.message_text = message;
@@ -145,33 +146,19 @@ pub const ConfirmDialogComponent = struct {
                     return true;
                 }
             },
-            c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
-                const mouse_x: c_int = @intFromFloat(event.button.x);
-                const mouse_y: c_int = @intFromFloat(event.button.y);
+            c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP, c.SDL_EVENT_MOUSE_MOTION, c.SDL_EVENT_WINDOW_FOCUS_LOST, c.SDL_EVENT_WINDOW_MOUSE_LEAVE => {
                 const modal = self.modalRect(host);
                 const buttons = self.buttonRects(modal, host.ui_scale);
-                if (geom.containsPoint(buttons.confirm, mouse_x, mouse_y)) {
-                    if (self.on_confirm) |action| {
-                        actions.append(action) catch |err| {
-                            log.warn("failed to queue dialog confirmation: {}", .{err});
-                        };
+                if (self.pointer.handle(event, buttons.cancel, buttons.confirm)) |target| {
+                    if (target == .confirm) {
+                        if (self.on_confirm) |request| {
+                            actions.append(request) catch |err| {
+                                log.warn("failed to queue dialog confirmation: {}", .{err});
+                            };
+                        }
                     }
                     self.visible = false;
-                    return true;
                 }
-                if (geom.containsPoint(buttons.cancel, mouse_x, mouse_y)) {
-                    self.visible = false;
-                    return true;
-                }
-                if (geom.containsPoint(modal, mouse_x, mouse_y)) return true;
-            },
-            c.SDL_EVENT_MOUSE_MOTION => {
-                const mouse_x: c_int = @intFromFloat(event.motion.x);
-                const mouse_y: c_int = @intFromFloat(event.motion.y);
-                const modal = self.modalRect(host);
-                const buttons = self.buttonRects(modal, host.ui_scale);
-                self.cancel_hovered = geom.containsPoint(buttons.cancel, mouse_x, mouse_y);
-                self.confirm_hovered = geom.containsPoint(buttons.confirm, mouse_x, mouse_y);
             },
             else => {},
         }
@@ -238,31 +225,8 @@ pub const ConfirmDialogComponent = struct {
     fn renderButtons(self: *ConfirmDialogComponent, renderer: *c.SDL_Renderer, modal: geom.Rect, ui_scale: f32, theme: *const colors.Theme, cancel_tex: *c.SDL_Texture, confirm_tex: *c.SDL_Texture) void {
         const buttons = self.buttonRects(modal, ui_scale);
 
-        const btn_radius = dpi.scale(8, ui_scale);
-        const fill_radius = @max(1, btn_radius - 1);
-        const bg = theme.background;
-        _ = c.SDL_SetRenderDrawColor(renderer, bg.r, bg.g, bg.b, 255);
-        primitives.fillRoundedRect(renderer, buttons.cancel, fill_radius);
-        if (self.cancel_hovered) {
-            _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-            _ = c.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 25);
-            primitives.fillRoundedRect(renderer, buttons.cancel, fill_radius);
-        }
-        const acc = theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, acc.r, acc.g, acc.b, 255);
-        primitives.drawRoundedBorder(renderer, buttons.cancel, btn_radius);
-
-        const red = theme.palette[1];
-        _ = c.SDL_SetRenderDrawColor(renderer, red.r, red.g, red.b, 255);
-        primitives.fillRoundedRect(renderer, buttons.confirm, fill_radius);
-        if (self.confirm_hovered) {
-            _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-            _ = c.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 25);
-            primitives.fillRoundedRect(renderer, buttons.confirm, fill_radius);
-        }
-        const bright_red = theme.palette[9];
-        _ = c.SDL_SetRenderDrawColor(renderer, bright_red.r, bright_red.g, bright_red.b, 255);
-        primitives.drawRoundedBorder(renderer, buttons.confirm, btn_radius);
+        button.drawSurface(renderer, buttons.cancel, ui_scale, theme.selection, self.pointer.state(.cancel));
+        button.drawSurface(renderer, buttons.confirm, ui_scale, theme.palette[1], self.pointer.state(.confirm));
 
         const cancel_w = @as(f32, @floatFromInt(self.cancel_w));
         const cancel_h = @as(f32, @floatFromInt(self.cancel_h));
@@ -338,7 +302,7 @@ pub const ConfirmDialogComponent = struct {
         self.message_w = message_size.x;
         self.message_h = message_size.y;
 
-        const confirm_fg = theme.foreground;
+        const confirm_fg = button.labelColor(.danger, theme);
         const confirm_color = c.SDL_Color{ .r = confirm_fg.r, .g = confirm_fg.g, .b = confirm_fg.b, .a = 255 };
         const confirm_surface = c.TTF_RenderText_Blended(body_font, self.confirm_text.ptr, self.confirm_text.len, confirm_color) orelse return error.SurfaceFailed;
         defer c.SDL_DestroySurface(confirm_surface);

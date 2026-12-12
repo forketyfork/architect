@@ -1,3 +1,4 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const font_mod = @import("../../font.zig");
@@ -90,91 +91,17 @@ pub const HotkeyIndicatorComponent = struct {
 
         const margin = dpi.scale(indicator_margin, host.ui_scale);
         const radius = dpi.scale(indicator_radius, host.ui_scale);
-        const ring_half_thickness = dpi.scale(4, host.ui_scale);
         const center_offset = dpi.scale(10, host.ui_scale);
         const center_x = margin + radius + center_offset;
         const center_y = margin + radius + center_offset;
 
         _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
 
-        // Draw backdrop shadow
-        const backdrop_radius = @as(f32, @floatFromInt(radius)) + @as(f32, @floatFromInt(dpi.scale(40, host.ui_scale)));
-        const backdrop_segments: usize = 64;
-        const shadow_layers: usize = 30;
-
-        const center_x_f = @as(f32, @floatFromInt(center_x));
-        const center_y_f = @as(f32, @floatFromInt(center_y));
-        const alpha_f = @as(f32, @floatFromInt(alpha)) / 255.0;
-
-        var layer: usize = 0;
-        while (layer < shadow_layers) : (layer += 1) {
-            const layer_progress = @as(f32, @floatFromInt(layer)) / @as(f32, @floatFromInt(shadow_layers));
-            const layer_radius = backdrop_radius * (1.0 - layer_progress);
-            const layer_alpha: f32 = (180.0 / 255.0) * layer_progress * alpha_f;
-
-            const base_color = c.SDL_FColor{ .r = 27.0 / 255.0, .g = 34.0 / 255.0, .b = 48.0 / 255.0, .a = layer_alpha };
-
-            var seg: usize = 0;
-            while (seg < backdrop_segments) : (seg += 1) {
-                const angle1 = @as(f32, @floatFromInt(seg)) * 2.0 * std.math.pi / @as(f32, @floatFromInt(backdrop_segments));
-                const angle2 = @as(f32, @floatFromInt(seg + 1)) * 2.0 * std.math.pi / @as(f32, @floatFromInt(backdrop_segments));
-
-                const x1 = center_x_f + layer_radius * std.math.cos(angle1);
-                const y1 = center_y_f + layer_radius * std.math.sin(angle1);
-                const x2 = center_x_f + layer_radius * std.math.cos(angle2);
-                const y2 = center_y_f + layer_radius * std.math.sin(angle2);
-
-                const verts = [_]c.SDL_Vertex{
-                    .{ .position = .{ .x = center_x_f, .y = center_y_f }, .color = base_color },
-                    .{ .position = .{ .x = x1, .y = y1 }, .color = base_color },
-                    .{ .position = .{ .x = x2, .y = y2 }, .color = base_color },
-                };
-                const indices = [_]c_int{ 0, 1, 2 };
-                _ = c.SDL_RenderGeometry(renderer, null, &verts, verts.len, &indices, indices.len);
-            }
-        }
-
-        // Draw full blue ring (not segmented)
-        const arc_segments: usize = 64;
-        const color = c.SDL_Color{ .r = 97, .g = 175, .b = 239, .a = alpha };
-
-        const fcolor = c.SDL_FColor{
-            .r = @as(f32, @floatFromInt(color.r)) / 255.0,
-            .g = @as(f32, @floatFromInt(color.g)) / 255.0,
-            .b = @as(f32, @floatFromInt(color.b)) / 255.0,
-            .a = @as(f32, @floatFromInt(color.a)) / 255.0,
-        };
-
-        const inner_radius = @as(f32, @floatFromInt(radius - ring_half_thickness));
-        const outer_radius = @as(f32, @floatFromInt(radius + ring_half_thickness));
-
-        var i: usize = 0;
-        while (i < arc_segments) : (i += 1) {
-            const angle1 = @as(f32, @floatFromInt(i)) * 2.0 * std.math.pi / @as(f32, @floatFromInt(arc_segments));
-            const angle2 = @as(f32, @floatFromInt(i + 1)) * 2.0 * std.math.pi / @as(f32, @floatFromInt(arc_segments));
-
-            const x1_inner = center_x_f + inner_radius * std.math.cos(angle1);
-            const y1_inner = center_y_f + inner_radius * std.math.sin(angle1);
-            const x1_outer = center_x_f + outer_radius * std.math.cos(angle1);
-            const y1_outer = center_y_f + outer_radius * std.math.sin(angle1);
-
-            const x2_inner = center_x_f + inner_radius * std.math.cos(angle2);
-            const y2_inner = center_y_f + inner_radius * std.math.sin(angle2);
-            const x2_outer = center_x_f + outer_radius * std.math.cos(angle2);
-            const y2_outer = center_y_f + outer_radius * std.math.sin(angle2);
-
-            const verts = [_]c.SDL_Vertex{
-                .{ .position = .{ .x = x1_inner, .y = y1_inner }, .color = fcolor },
-                .{ .position = .{ .x = x1_outer, .y = y1_outer }, .color = fcolor },
-                .{ .position = .{ .x = x2_inner, .y = y2_inner }, .color = fcolor },
-                .{ .position = .{ .x = x2_outer, .y = y2_outer }, .color = fcolor },
-            };
-            const indices = [_]c_int{ 0, 1, 2, 2, 1, 3 };
-            _ = c.SDL_RenderGeometry(renderer, null, &verts, verts.len, &indices, indices.len);
-        }
-
-        // Draw label text
-        const text_color = c.SDL_Color{ .r = 205, .g = 214, .b = 224, .a = alpha };
+        const bounds = @import("../../geom.zig").Rect{ .x = center_x - radius, .y = center_y - radius, .w = radius * 2, .h = radius * 2 };
+        const opacity = @as(f32, @floatFromInt(alpha)) / 255;
+        material.panel(renderer, bounds, radius, host.theme.selection, host.ui_scale, opacity);
+        material.rim(renderer, bounds, radius, dpi.scale(2, host.ui_scale), host.theme.accent, material.mix(host.theme.accent, host.theme.selection, 0.5), opacity);
+        const text_color = material.alpha(host.theme.foreground, alpha);
         const label_slice = self.label[0..self.label_len];
 
         // Count display width (codepoints, handles multi-byte UTF-8)

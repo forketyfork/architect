@@ -1,8 +1,8 @@
+const material = @import("../../gfx/material.zig");
 const std = @import("std");
 const c = @import("../../c.zig");
 const colors = @import("../../colors.zig");
 const geom = @import("../../geom.zig");
-const primitives = @import("../../gfx/primitives.zig");
 const types = @import("../types.zig");
 const UiComponent = @import("../component.zig").UiComponent;
 const dpi = @import("../../dpi.zig");
@@ -63,7 +63,7 @@ pub const HelpOverlayComponent = struct {
     const help_button_size_small: c_int = 40;
     const help_button_size_large: c_int = 440;
     const help_button_margin: c_int = 20;
-    const help_button_animation_duration_ms: i64 = 200;
+    const help_button_animation_duration_ms = @import("../../anim/easing.zig").popover_ms;
     const line_height: c_int = 28;
 
     pub fn create(allocator: std.mem.Allocator) !UiComponent {
@@ -144,27 +144,20 @@ pub const HelpOverlayComponent = struct {
         const self: *HelpOverlayComponent = @ptrCast(@alignCast(self_ptr));
         self.first_frame.markDrawn();
         const rect = self.overlay.rect(host.now_ms, host.window_w, host.window_h, host.ui_scale);
-        const radius: c_int = 8;
+        self.overlay.renderSurface(renderer, rect, host.theme, host.ui_scale);
 
-        _ = c.SDL_SetRenderDrawBlendMode(renderer, c.SDL_BLENDMODE_BLEND);
-        const sel = host.theme.selection;
-        _ = c.SDL_SetRenderDrawColor(renderer, sel.r, sel.g, sel.b, 245);
-        primitives.fillRoundedRect(renderer, rect, radius);
-
-        const accent = host.theme.accent;
-        _ = c.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, 255);
-        primitives.drawRoundedBorder(renderer, rect, radius);
-
-        // Pre-warm cached text while the button is expanding so the content is
-        // ready once the panel fully opens.
         if (self.overlay.state != .Closed) {
             _ = self.ensureCache(renderer, host.ui_scale, assets, host.theme);
         }
 
-        switch (self.overlay.state) {
-            .Closed, .Collapsing, .Expanding => self.badge.render(self.allocator, renderer, rect, host.ui_scale, assets, host.theme),
-            .Open => self.renderHelpOverlay(renderer, rect, host.ui_scale, assets, host.theme),
+        if (self.overlay.state == .Closed) {
+            self.badge.render(self.allocator, renderer, rect, host.ui_scale, assets, host.theme);
+            return;
         }
+        const content = self.overlay.contentRect(rect, host.ui_scale);
+        const clip = self.overlay.clipContent(renderer, rect, host.ui_scale);
+        defer if (clip) |saved| saved.restore();
+        self.renderHelpOverlay(renderer, content, host.ui_scale, assets, host.theme);
     }
 
     fn renderHelpOverlay(self: *HelpOverlayComponent, renderer: *c.SDL_Renderer, rect: geom.Rect, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) void {
@@ -185,6 +178,9 @@ pub const HelpOverlayComponent = struct {
         y_offset += title_tex.h + scaled_line_height;
 
         for (cache.shortcuts) |shortcut_tex| {
+            const pad = dpi.scale(4, ui_scale);
+            const keycap = geom.Rect{ .x = rect.x + scaled_margin - pad, .y = y_offset - 1, .w = shortcut_tex.key.w + 2 * pad, .h = shortcut_tex.key.h + 2 };
+            material.well(renderer, keycap, pad, theme.background, material.alpha(theme.foreground, 52), 0.8);
             _ = c.SDL_RenderTexture(renderer, shortcut_tex.key.tex, null, &c.SDL_FRect{
                 .x = @floatFromInt(rect.x + scaled_margin),
                 .y = @floatFromInt(y_offset),
