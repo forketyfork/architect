@@ -141,6 +141,43 @@ pub const all = [_]Tool{
         .read_only = true,
     },
     .{
+        .op = .send_mail,
+        .title = "Send mailbox message",
+        .description = "Append a message to a live session's FIFO mailbox without touching its terminal or starting a turn. " ++
+            "Optionally identify the sending session in the same instance. A full mailbox rejects the send.",
+        .input_schema = sessionInput(",\"body\"",
+            \\,"body":{"type":"string","minLength":1,"maxLength":4096,"description":"Message, up to 4096 UTF-8 bytes."},"from_session_id":{"type":"integer","minimum":0}
+        ),
+        .output_schema = output(
+            \\"session_id":{"type":"integer"},"seq":{"type":"integer"},
+        ),
+    },
+    .{
+        .op = .read_mailbox,
+        .title = "Read session mailbox",
+        .description = "Read all pending messages oldest first. Repeated reads show the same messages until ack_mail.",
+        .input_schema = sessionInput("", ""),
+        .output_schema = output(
+            \\"session_id":{"type":"integer"},"messages":{"type":"array","items":{"type":"object","properties":{
+            \\"seq":{"type":"integer"},"from_session_id":{"type":["integer","null"]},"body":{"type":"string"}}}},
+        ),
+        .read_only = true,
+        .idempotent = true,
+    },
+    .{
+        .op = .ack_mail,
+        .title = "Acknowledge mailbox messages",
+        .description = "Remove messages up to and including a sequence received from read_mailbox. May be retried.",
+        .input_schema = sessionInput(",\"through\"",
+            \\,"through":{"type":"integer","minimum":0}
+        ),
+        .output_schema = output(
+            \\"session_id":{"type":"integer"},"through":{"type":"integer"},
+        ),
+        .destructive = true,
+        .idempotent = true,
+    },
+    .{
         .op = .send_input,
         .title = "Send text",
         .description = "Type text into an Architect session as a paste, then press Enter unless submit is false. " ++

@@ -42,6 +42,7 @@ claude mcp add architect -- architect-mcp
 | --- | --- |
 | [`spawn_session`](#spawn_session) | Create a terminal session |
 | [`list_sessions`](#list_sessions) | List sessions with their state |
+| [`send_mail` / `read_mailbox` / `ack_mail`](#session-mailboxes) | Exchange peer feedback outside the terminal |
 | [`send_input`](#send_input) | Type text (a paste), optionally pressing Enter |
 | [`send_keys`](#send_keys) | Press keys: Enter, Escape, arrows, Ctrl+C, … |
 | [`read_session`](#read_session) | Read the terminal's screen or history |
@@ -60,6 +61,22 @@ claude mcp add architect -- architect-mcp
 | [`quit_app`](#quit_app) | Quit Architect |
 
 What the tools do not cover: the worktree, recent-folder, and pull-request pickers are conveniences for typing shell commands, which a client sends itself with `send_input` (`git worktree add …`, `gh pr checkout …`) or `change_directory`. Interaction inside an open overlay (scrolling, search, diff comments) stays with the user.
+
+### Session mailboxes
+
+Use a mailbox to send review feedback to a running agent while its terminal stays available for typing. Each address is an `instance_id` and a live `session_id`. These tools never modify the PTY, keyboard focus or agent-turn state.
+
+| Tool | Arguments in addition to the recipient address | Result |
+| --- | --- | --- |
+| `send_mail` | `body` (1–4096 UTF-8 bytes, no NUL), optional `from_session_id` in the same instance | `queued` and a recipient-local, increasing `seq` |
+| `read_mailbox` | None | `ok` and all pending `messages` in arrival order, each with `seq`, `from_session_id` or null, and `body` |
+| `ack_mail` | `through` (the last sequence processed) | `acknowledged`; removes messages up to and including that sequence |
+
+For example, after listing sessions in one instance, a reviewer in session 7 can call `send_mail` with `{"instance_id":"1-ab","session_id":3,"from_session_id":7,"body":"The retry path drops the original error in fetch.zig:83."}`. Session 3 can call `read_mailbox` with its address, process the finding, and call `ack_mail` with the same address and the finding's `seq`. Both ends can learn their own address from `ARCHITECT_INSTANCE_ID` and `ARCHITECT_SESSION_ID`. Sender attribution is supplied by the caller.
+
+Re-run `architect hook claude` to install the Claude Code receiver. It returns the oldest pending message as `additionalContext` on `UserPromptSubmit` or `PostToolUse`, then acknowledges that message after flushing the hook output. An idle agent sees mail at the next hook event. Agents with MCP access can also read during an ongoing turn. Choose one receiver per session: concurrent readers may see the same message, as can a hook retry after a failed acknowledgement. Use `seq` to recognize duplicates. See the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks).
+
+Each session holds up to 16 unread messages. A full inbox returns `mailbox_full` and keeps existing mail. Reads can be repeated until acknowledged. An acknowledgement can be retried and leaves later arrivals queued; a sequence beyond the last message yields `invalid_request`. Each send appends a new message, so retrying a send after losing its reply can duplicate it. Mail is held in memory for the session lifetime and discarded on close, restart, or app quit. Addressing an exited session fails.
 
 ### Agent state
 
@@ -323,7 +340,7 @@ The installer writes timestamped backups before updating configs (for example:
    chmod +x ~/.claude/architect_notify.py
    ```
 
-2. Add hooks to `~/.claude/settings.json`:
+2. For status reporting alone, add these hooks to `~/.claude/settings.json`. To also receive mailbox feedback, run `architect hook claude` as described above.
    ```json
    {
      "hooks": {

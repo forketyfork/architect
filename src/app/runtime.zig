@@ -1566,6 +1566,35 @@ fn handleControlRequest(
             context.agent_board,
             completion,
         ),
+        .send_mail => |mail| blk: {
+            const session = agent_control.resolveLiveSession(io, context.sessions, context.agent_board, mail.session_id, completion) orelse break :blk;
+            if (mail.from_session_id) |from| {
+                _ = agent_control.resolveLiveSession(io, context.sessions, context.agent_board, from, completion) orelse break :blk;
+            }
+            const seq = session.mailbox.send(allocator, mail.from_session_id, mail.body) catch |err| {
+                switch (err) {
+                    error.MailboxFull => completion.fail(io, .mailbox_full, "recipient mailbox is full"),
+                    error.OutOfMemory => completion.fail(io, .internal_error, "could not queue message"),
+                }
+                break :blk;
+            };
+            const result = .{ .status = "queued", .instance_id = context.instance_id, .session_id = session.id, .seq = seq };
+            completion.succeed(allocator, io, @TypeOf(result), result);
+        },
+        .read_mailbox => |read| blk: {
+            const session = agent_control.resolveLiveSession(io, context.sessions, context.agent_board, read.session_id, completion) orelse break :blk;
+            const result = .{ .status = "ok", .instance_id = context.instance_id, .session_id = session.id, .messages = session.mailbox.messages.items };
+            completion.succeed(allocator, io, @TypeOf(result), result);
+        },
+        .ack_mail => |ack| blk: {
+            const session = agent_control.resolveLiveSession(io, context.sessions, context.agent_board, ack.session_id, completion) orelse break :blk;
+            session.mailbox.acknowledge(allocator, ack.through) catch {
+                completion.fail(io, .invalid_request, "through exceeds last issued message sequence");
+                break :blk;
+            };
+            const result = .{ .status = "acknowledged", .instance_id = context.instance_id, .session_id = session.id, .through = ack.through };
+            completion.succeed(allocator, io, @TypeOf(result), result);
+        },
         .send_input => |send| {
             if (agent_control.sendInput(allocator, io, context.sessions, context.agent_board, send, completion)) |slot| {
                 interaction.resetScrollIfNeeded(slot);
@@ -2339,6 +2368,9 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     defer allocator.free(control_discovery_path);
     const control_instance_id = try control.InstanceId.generate(io);
 
+    const instance_id_z = try allocator.dupeSentinel(u8, control_instance_id.slice(), 0);
+    defer allocator.free(instance_id_z);
+
     var notify_stop = std.atomic.Value(bool).init(false);
     var control_stop = std.atomic.Value(bool).init(false);
     var pty_reader_stop = std.atomic.Value(bool).init(false);
@@ -2628,6 +2660,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     // Initialize all session slots
     for (0..grid_layout.max_terminals) |i| {
         sessions_storage[i] = try SessionState.init(allocator, io, i, shell_path, size, notify_sock, theme, &pty_reader_state);
+        sessions_storage[i].control_endpoint = .{ .socket = control_sock, .instance_id = instance_id_z };
         sessions[i] = &sessions_storage[i];
         init_count += 1;
     }

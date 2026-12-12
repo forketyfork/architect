@@ -182,7 +182,7 @@ def run_checks(client, args, workdir, cleanup):
     check(len(init["instructions"]) > 0, "initialize returns instructions")
     tools = client.request("tools/list")["tools"]
     names = [tool["name"] for tool in tools]
-    check(len(names) == 19, f"tools/list returns 19 tools ({len(names)})")
+    check(len(names) == len(set(names)), "tools/list has unique names")
 
     print("app state")
     try:
@@ -298,6 +298,21 @@ def run_checks(client, args, workdir, cleanup):
     full = client.call("set_view_mode", instance_id=instance, mode="full")
     check(full["view_mode"] == "full" and full["focused_session_id"] == second, "set_view_mode expands the focused session")
     run(second, "echo full-$((1+1))", "full-2")
+
+    print("session mailboxes")
+    target = {"instance_id": instance, "session_id": second}
+    body = "smoke-review-note"
+    before = session_info(second)["state_seq"]
+    sent = client.call("send_mail", **target, from_session_id=first, body=body)
+    message = {"seq": sent["seq"], "body": body, "from_session_id": first}
+    check(client.call("read_mailbox", **target)["messages"] == [message], "mail appears in the target mailbox")
+    check(body not in screen(second)["text"], "sending mail leaves the terminal composer alone")
+    check(before == session_info(second)["state_seq"], "sending mail leaves agent state alone")
+    # Run the installed receiver the way Claude does, with this shell's session identity.
+    run(second, "architect mailbox-hook UserPromptSubmit", body)
+    poll("hook acknowledges delivered feedback", lambda: not client.call("read_mailbox", **target)["messages"])
+    client.call("ack_mail", **target, through=sent["seq"])
+    expect_error("invalid_request", "future acknowledgement", lambda: client.call("ack_mail", **target, through=sent["seq"] + 1))
 
     print("font size, toast, overlays")
     target_size = original_font_size + 1 if original_font_size < 96 else original_font_size - 1

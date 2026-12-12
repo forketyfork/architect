@@ -198,6 +198,8 @@ pub const SessionState = struct {
     shell_path: []const u8,
     pty_size: pty_mod.Winsize,
     session_id_z: [session_id_buf_len:0]u8,
+    mailbox: @import("mailbox.zig").Mailbox = .{},
+    control_endpoint: ?shell_mod.Shell.ControlEndpoint = null,
     notify_sock_z: [:0]const u8,
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -321,6 +323,7 @@ pub const SessionState = struct {
             self.pty_size,
             &self.session_id_z,
             self.notify_sock_z,
+            self.control_endpoint,
             working_dir,
         );
         var shell_owned = true;
@@ -432,6 +435,7 @@ pub const SessionState = struct {
     }
 
     fn teardown(self: *SessionState, allocator: std.mem.Allocator, wait_ctx_cleanup: WaitContextCleanup) void {
+        self.mailbox.deinit(allocator);
         self.pending_write.deinit(allocator);
         self.pending_write = .empty;
         self.quit_capture.deinit(allocator);
@@ -599,6 +603,7 @@ pub const SessionState = struct {
     }
 
     fn resetForRespawn(self: *SessionState) void {
+        self.mailbox.deinit(self.allocator);
         self.clearTerminalSelection();
         self.pending_write.clearAndFree(self.allocator);
         self.quit_capture.clearAndFree(self.allocator);
@@ -1551,6 +1556,21 @@ fn maybeShrinkPendingWrite(buf: *std.ArrayList(u8), allocator: std.mem.Allocator
     if (buf.items.len == 0 and buf.capacity > pending_write_shrink_threshold) {
         buf.shrinkAndFree(allocator, 0);
     }
+}
+
+test "resetForRespawn gives the replacement session an empty mailbox" {
+    const allocator = std.testing.allocator;
+    var session = try SessionState.init(allocator, std.testing.io, 0, "/bin/zsh", .{
+        .ws_row = 24,
+        .ws_col = 80,
+        .ws_xpixel = 0,
+        .ws_ypixel = 0,
+    }, "sock", colors_mod.Theme.default(), null);
+    defer session.deinit(allocator);
+    _ = try session.mailbox.send(allocator, null, "previous session");
+    session.resetForRespawn();
+    try std.testing.expectEqual(@as(usize, 0), session.mailbox.messages.items.len);
+    try std.testing.expectEqual(@as(u64, 1), try session.mailbox.send(allocator, null, "new session"));
 }
 
 test "pending write shrinks when empty and over threshold" {
