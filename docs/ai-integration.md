@@ -30,13 +30,24 @@ Helper paths:
 - Release app bundle: `Architect.app/Contents/MacOS/architect-mcp`
 - Homebrew: `architect-mcp` on `PATH`, with the app-bundle path under `$(brew --prefix)/Cellar/architect/<version>/Architect.app/Contents/MacOS/architect-mcp` as a fallback
 
-Example client configuration (Claude Code):
+Agents started inside an Architect terminal only see these tools when their CLI has the server registered. From inside an Architect terminal, run once:
+
+```bash
+architect integrate            # Claude Code and Codex, whichever is installed
+architect integrate claude     # or just one
+```
+
+`architect integrate` registers `architect-mcp` for Claude Code at user scope (`claude mcp add --scope user`), so it applies in every directory, and registers it with Codex unless Codex already has an `architect` server, whose entry is never changed. It also installs the `architect` skill (`~/.claude/skills/architect/SKILL.md`, honoring `CLAUDE_CONFIG_DIR`, and `~/.agents/skills/architect/SKILL.md` for Codex). Running it again changes nothing, except that it refreshes an outdated skill after an Architect upgrade. Use `--mcp-path` to register a copy that is not on `PATH`, such as the one inside `Architect.app`. Restart running agent sessions afterwards.
+
+The skill tells an agent how to open and drive neighboring terminals and the etiquette to follow: act only on sessions it spawned, start background work with `focus: false`, close what it opened. Its description limits it to Architect terminals (`TERM_PROGRAM=Architect`, `ARCHITECT_SESSION_ID`). The server's `initialize` instructions carry the same guidance without the skill: inside a session they name the agent's own `instance_id` and `session_id` (the server inherits `ARCHITECT_SESSION_ID` and `ARCHITECT_INSTANCE_ID` from the agent), and outside Architect they say the client is not in an Architect terminal. A user-scope registration adds the tool list to agents outside Architect as well, but they are told not to use it unless asked.
+
+To register by hand instead (Claude Code, one project only by default):
 
 ```bash
 claude mcp add architect -- architect-mcp
 ```
 
-`tools/list` returns the exact JSON schemas, a title, and behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) for every tool (`spawn_session`, `send_input`, and `send_keys` are marked destructive and open-world, because the programs they start or drive can do anything); `initialize` returns usage instructions and accepts protocol versions `2024-11-05` through `2025-11-25`. All results are MCP structured content with a `status` field (the same JSON is repeated as text for clients without structured-content support); failures are tool errors (`isError: true`) with `status: "error"`, a stable `code`, and a `message`.
+`tools/list` returns the exact JSON schemas, a title, and behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) for every tool (`spawn_session`, `send_input`, and `send_keys` are marked destructive and open-world, because the programs they start or drive can do anything); `initialize` returns usage instructions (adapted to whether the client runs inside an Architect session) and accepts protocol versions `2024-11-05` through `2025-11-25`. All results are MCP structured content with a `status` field (the same JSON is repeated as text for clients without structured-content support); failures are tool errors (`isError: true`) with `status: "error"`, a stable `code`, and a `message`.
 
 | Tool | Purpose |
 | --- | --- |
