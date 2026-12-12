@@ -1252,14 +1252,20 @@ test "document review chooser only forwards the review ID on a confirmed review 
 
     chooser.openDocumentReview(try allocator.dupe(u8, "feedback"), 5, 37, 1);
     chooser.queueLaunch(&actions);
-    const review = actions.pop().?.LaunchAgentWithContext;
+    const review: types.LaunchAgentWithContextAction = switch (actions.pop() orelse return error.MissingLaunch) {
+        .LaunchAgentWithContext => |launch| launch,
+        else => return error.UnexpectedAction,
+    };
     defer allocator.free(review.agent_command);
     defer allocator.free(review.prompt);
     try std.testing.expectEqual(@as(?u64, 37), review.document_review_id);
 
     chooser.open(try allocator.dupe(u8, "ordinary selection"), 5, 2);
     chooser.queueLaunch(&actions);
-    const selection = actions.pop().?.LaunchAgentWithContext;
+    const selection: types.LaunchAgentWithContextAction = switch (actions.pop() orelse return error.MissingLaunch) {
+        .LaunchAgentWithContext => |launch| launch,
+        else => return error.UnexpectedAction,
+    };
     defer allocator.free(selection.agent_command);
     defer allocator.free(selection.prompt);
     try std.testing.expectEqual(@as(?u64, null), selection.document_review_id);
