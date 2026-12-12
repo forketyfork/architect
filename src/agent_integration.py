@@ -50,7 +50,7 @@ def register_codex_mcp(command):
     # an entry the user already has is left alone.
     code, _ = run_agent_cli(["codex", "mcp", "get", MCP_SERVER_NAME])
     if code == 0:
-        return f"A {MCP_SERVER_NAME} MCP server is already configured in Codex; left unchanged."
+        return f"The {MCP_SERVER_NAME} MCP server is already configured in Codex; left unchanged."
     code, output = run_agent_cli(["codex", "mcp", "add", MCP_SERVER_NAME, "--", command])
     if code != 0:
         raise IntegrationError(f"codex mcp add failed: {output}")

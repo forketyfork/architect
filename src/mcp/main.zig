@@ -28,8 +28,10 @@ const inside_instructions =
     "when their work is done.";
 
 const outside_instructions =
-    " This client does not run inside an Architect terminal (ARCHITECT_SESSION_ID is not set): use these tools " ++
-    "only when the user asks you to control Architect.";
+    " This server's environment names no Architect session: the client may run outside Architect, or may not pass " ++
+    "its environment on to MCP servers (Codex does not by default). If `printenv ARCHITECT_SESSION_ID` prints a " ++
+    "value in your shell, you are inside Architect; otherwise use these tools only when the user asks you to " ++
+    "control Architect.";
 
 /// Guidance that depends on where the client runs. The server inherits the
 /// client's environment, which carries the address of the terminal the agent
@@ -676,7 +678,7 @@ test "instructions report a client outside Architect, whether the address is mis
     for (cases) |case| {
         const text = try composeInstructions(allocator, case.session, case.instance);
         defer allocator.free(text);
-        try std.testing.expect(std.mem.indexOf(u8, text, "does not run inside an Architect terminal") != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "names no Architect session") != null);
         try std.testing.expect(std.mem.indexOf(u8, text, "Act only on sessions you spawned") == null);
     }
 }
