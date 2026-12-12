@@ -365,13 +365,13 @@ pub const Request = union(Op) {
             .spawn_session => |*spawn| spawn.deinit(allocator),
             .send_mail => |mail| allocator.free(mail.body),
             .send_input => |*send| send.deinit(allocator),
+            .pick => |*pick| pick.arena.deinit(),
             .send_keys => |*send| send.deinit(allocator),
             .change_directory => |*change| change.deinit(allocator),
             .show_overlay => |*show| show.deinit(allocator),
             .show_toast => |*toast| toast.deinit(allocator),
             .read_mailbox,
             .ack_mail,
-            .pick => |*pick| pick.arena.deinit(),
             .list_sessions,
             .wait_for_session,
             .terminate_session,
@@ -2536,6 +2536,19 @@ test "parseRequest rejects invalid arguments of the terminal, view, and app oper
     }
 }
 
+test "pick owns its text, preserves opaque IDs and rejects duplicate IDs" {
+    const start = "{\"op\":\"pick\",\"arguments\":{\"instance_id\":\"abc\",\"prompt\":\"Pick PR\",\"choices\":[";
+    const first = "{\"id\":\"repo:42\",\"label\":\"Same label\"}";
+    const second = "{\"id\":\"repo:43\",\"label\":\"Same label\"}";
+    const end = "]}}";
+    var result = try parseRequestText(std.testing.allocator, start ++ first ++ "," ++ second ++ end);
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("repo:43", result.pick.ids[1]);
+    try std.testing.expectEqualStrings("Same label", result.pick.labels[1]);
+    try std.testing.expectError(error.InvalidChoices, parseRequestText(std.testing.allocator, start ++ first ++ "," ++ first ++ end));
+    try std.testing.expectError(error.InvalidChoices, parseRequestText(std.testing.allocator, start ++ end));
+}
+
 test "send_keys and show_toast enforce their size limits" {
     const allocator = std.testing.allocator;
 
@@ -2971,6 +2984,35 @@ test "main-thread operations are queued and answered with the completion's reply
     try std.testing.expectEqualStrings("terminated", parsed.outcome.success.object.get("status").?.string);
 }
 
+test "a picker waits for a decision while the listener serves other clients" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var server = TestServer{ .allocator = allocator, .wake = try wake_pipe.WakePipe.init() };
+    defer server.deinit();
+    try server.start("picker");
+    const request = "{\"op\":\"pick\",\"arguments\":{\"prompt\":\"Pick\",\"choices\":[{\"id\":\"pr-42\",\"label\":\"Review\"}]}}\n";
+    const fd = try connectControlSocket(io, server.sock_path);
+    defer _ = std.c.close(fd);
+    try writeAllWithTimeout(io, fd, request, 2000);
+    // Connections are accepted in order, so this second call must see the first picker.
+    const other = try testRoundTrip(allocator, server.sock_path, request);
+    defer allocator.free(other);
+    var queued = server.queue.drainAll(io);
+    defer queued.deinit(allocator);
+    const item = &queued.items[0];
+    const id = item.request.pick.ids[0];
+    item.completion.succeed(allocator, io, PickResult, .{ .status = .selected, .instance_id = server.instance_id, .id = id });
+    item.request.deinit(allocator);
+    var refused = try parseClientReply(allocator, other);
+    defer refused.deinit();
+    try std.testing.expectEqual(ErrorCode.picker_busy, refused.outcome.failure.code);
+    const bytes = try readLineFromFdWithTimeout(allocator, io, fd, max_message_bytes, 2000);
+    defer allocator.free(bytes);
+    var selected = try parseClientReply(allocator, bytes);
+    defer selected.deinit();
+    try std.testing.expectEqualStrings("pr-42", selected.outcome.success.object.get("id").?.string);
+}
+
 test "parked waits are answered when the listener shuts down" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -3212,46 +3254,4 @@ test "mail validates the instance, recipient, bounded body and acknowledgement c
     try std.testing.expectError(error.InvalidThrough, parseRequestText(allocator,
         \\{"op":"ack_mail","arguments":{"instance_id":"1-ab","session_id":1,"through":-1}}
     ));
-}
-
-test "pick owns its text, preserves opaque IDs and rejects duplicate IDs" {
-    const start = "{\"op\":\"pick\",\"arguments\":{\"instance_id\":\"abc\",\"prompt\":\"Pick PR\",\"choices\":[";
-    const first = "{\"id\":\"repo:42\",\"label\":\"Same label\"}";
-    const second = "{\"id\":\"repo:43\",\"label\":\"Same label\"}";
-    const end = "]}}";
-    var result = try parseRequestText(std.testing.allocator, start ++ first ++ "," ++ second ++ end);
-    defer result.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("repo:43", result.pick.ids[1]);
-    try std.testing.expectEqualStrings("Same label", result.pick.labels[1]);
-    try std.testing.expectError(error.InvalidChoices, parseRequestText(std.testing.allocator, start ++ first ++ "," ++ first ++ end));
-    try std.testing.expectError(error.InvalidChoices, parseRequestText(std.testing.allocator, start ++ end));
-}
-
-test "a picker waits for a decision while the listener serves other clients" {
-    const allocator = std.testing.allocator;
-    const io = std.testing.io;
-    var server = TestServer{ .allocator = allocator, .wake = try wake_pipe.WakePipe.init() };
-    defer server.deinit();
-    try server.start("picker");
-    const request = "{\"op\":\"pick\",\"arguments\":{\"prompt\":\"Pick\",\"choices\":[{\"id\":\"pr-42\",\"label\":\"Review\"}]}}\n";
-    const fd = try connectControlSocket(io, server.sock_path);
-    defer _ = std.c.close(fd);
-    try writeAllWithTimeout(io, fd, request, 2000);
-    // Connections are accepted in order, so this second call must see the first picker.
-    const other = try testRoundTrip(allocator, server.sock_path, request);
-    defer allocator.free(other);
-    var queued = server.queue.drainAll(io);
-    defer queued.deinit(allocator);
-    const item = &queued.items[0];
-    const id = item.request.pick.ids[0];
-    item.completion.succeed(allocator, io, PickResult, .{ .status = .selected, .instance_id = server.instance_id, .id = id });
-    item.request.deinit(allocator);
-    var refused = try parseClientReply(allocator, other);
-    defer refused.deinit();
-    try std.testing.expectEqual(ErrorCode.picker_busy, refused.outcome.failure.code);
-    const bytes = try readLineFromFdWithTimeout(allocator, io, fd, max_message_bytes, 2000);
-    defer allocator.free(bytes);
-    var selected = try parseClientReply(allocator, bytes);
-    defer selected.deinit();
-    try std.testing.expectEqualStrings("pr-42", selected.outcome.success.object.get("id").?.string);
 }

@@ -488,7 +488,7 @@ fn listedTools(parsed: std.json.Parsed(std.json.Value)) ![]const std.json.Value 
 /// session, or that app's window. Those must name the app.
 fn requiresInstance(op: control.Op) bool {
     return switch (op) {
-        .spawn_session, .list_sessions, .get_state, .show_toast, .pick => false,
+        .spawn_session, .list_sessions, .get_state, .show_toast => false,
         .send_mail,
         .read_mailbox,
         .ack_mail,
@@ -508,6 +508,7 @@ fn requiresInstance(op: control.Op) bool {
         .hide_overlay,
         .quit_app,
         => true,
+        .pick => false,
     };
 }
 

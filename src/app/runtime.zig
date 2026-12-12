@@ -1570,20 +1570,6 @@ fn handleControlRequest(
     const interaction = context.session_interaction_component;
     const completion = pending.completion;
     switch (pending.request) {
-        .pick => |pick| {
-            if (host.pending_pick.* != null) {
-                completion.fail(io, .picker_busy, "another picker is open");
-            } else {
-                host.picker.show(pick.prompt, pick.labels, context.now) catch |err| {
-                    log.warn("failed to open picker: {}", .{err});
-                    completion.fail(io, .internal_error, "failed to open picker");
-                    pending.request.deinit(allocator);
-                    return;
-                };
-                host.pending_pick.* = pending.*;
-                return;
-            }
-        },
         .spawn_session => |*spawn| handleExternalSpawnRequest(context, spawn, completion),
         .list_sessions => agent_control.listSessions(
             allocator,
@@ -1666,6 +1652,20 @@ fn handleControlRequest(
         .set_font_size => |font_size| handleFontSizeRequest(context, host, font_size, completion),
         .show_overlay => |show| handleShowOverlayRequest(context, host, show, completion),
         .hide_overlay => |hide| handleHideOverlayRequest(context, host, hide, completion),
+        .pick => |pick| {
+            if (host.pending_pick.* != null) {
+                completion.fail(io, .picker_busy, "another picker is open");
+            } else {
+                host.picker.show(pick.prompt, pick.labels, context.now) catch |err| {
+                    log.warn("failed to open picker: {}", .{err});
+                    completion.fail(io, .internal_error, "failed to open picker");
+                    pending.request.deinit(allocator);
+                    return;
+                };
+                host.pending_pick.* = pending.*;
+                return;
+            }
+        },
         .show_toast => |toast| {
             host.ui.showToast(toast.message, context.now);
             completion.succeed(allocator, io, control.ToastResult, .{ .instance_id = context.instance_id });
