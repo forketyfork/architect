@@ -1,0 +1,23 @@
+# Air Auto-merge policy. Every key is optional; all values except merge.require_review_rules are the defaults.
+version: 1
+mode: enforce
+review:
+    instructions: ''
+fix:
+    enabled: true
+    max_rounds: 2
+approve:
+    max_risk: low
+    min_confidence: 0.8
+    max_changed_lines: 400
+    require_green_checks: true
+    escalate_paths:
+        - '.github/**'
+        - '.air/**'
+merge:
+    enabled: true
+    # The ruleset of main requires no approval, so a push after Air's approval is not held for a new one.
+    # This repository accepts that risk and lets Air ask GitHub to merge after every approval.
+    require_review_rules: false
+    method: null
+hold_label: 'air-auto-merge:hold'
