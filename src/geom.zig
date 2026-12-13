@@ -1,3 +1,5 @@
+const std = @import("std");
+
 pub const Rect = struct {
     x: c_int,
     y: c_int,
@@ -14,14 +16,12 @@ pub fn intersects(a: Rect, b: Rect) bool {
 }
 
 test "intersects reports overlapping squares" {
-    const std = @import("std");
     const a = Rect{ .x = 0, .y = 0, .w = 10, .h = 10 };
     const b = Rect{ .x = 5, .y = 5, .w = 10, .h = 10 };
     try std.testing.expect(intersects(a, b));
 }
 
 test "intersects uses height for vertical overlap of non-square rects" {
-    const std = @import("std");
     const a = Rect{ .x = 0, .y = 0, .w = 10, .h = 10 };
     const wide_above = Rect{ .x = 0, .y = -20, .w = 30, .h = 5 };
     try std.testing.expect(!intersects(a, wide_above));
@@ -32,7 +32,6 @@ test "intersects uses height for vertical overlap of non-square rects" {
 }
 
 test "intersects treats edge-touching and disjoint rects as non-overlapping" {
-    const std = @import("std");
     const a = Rect{ .x = 0, .y = 0, .w = 10, .h = 10 };
     try std.testing.expect(!intersects(a, Rect{ .x = 10, .y = 0, .w = 5, .h = 10 }));
     try std.testing.expect(!intersects(a, Rect{ .x = 0, .y = 10, .w = 10, .h = 5 }));
