@@ -4,7 +4,7 @@ This document covers local setup, build/test commands, and release steps.
 
 ## Prerequisites
 
-- Nix with flakes enabled
+- Nix with flakes enabled (the dev shell is defined in `flake.nix` at the repository root)
 - macOS: Xcode Command Line Tools if you plan to use Homebrew dependencies
 
 ## Setup
