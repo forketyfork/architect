@@ -170,3 +170,5 @@ Each release includes `architect-macos-arm64.tar.gz` (Apple Silicon). The archiv
 The release archive is built on a GitHub-hosted macOS arm64 runner.
 
 The QA branches qa/am-* exercise the Air auto-merge loop on this repository.
+
+The qa/am-turnoff branch checks that a repository with Auto-merge off starts no Air run.
