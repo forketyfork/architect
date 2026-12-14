@@ -1,6 +1,6 @@
 # Air Auto-merge policy. Every key is optional; all values except merge.require_review_rules are the defaults.
 version: 1
-mode: enforce
+mode: observe
 review:
     instructions: ''
 fix:
