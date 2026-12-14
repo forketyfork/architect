@@ -57,6 +57,7 @@ Architect solves this with a grid view that keeps all your agents visible, with 
 - OSC 8 hyperlinks and plain-text URLs open with Cmd+Click (Cmd+hover underlines them), including inside TUIs that capture the mouse such as Claude Code's fullscreen mode and Codex; Architect keeps that click instead of reporting it to the app, because mouse reports cannot carry the Cmd key
 - Replies to XTVERSION with `Architect <version>`
 - Replies to OSC 4/10/11 color queries using the live terminal palette/default colors so Codex and similar CLIs do not stall on startup probes
+- Apps that enable xterm focus reporting (mode 1004) can tell when you switch tiles or leave the Architect window. This lets tools such as Codex decide when to notify you about background work.
 - VT-compatible 80/132-column mode handling for applications that use DECCOLM
 - Modified arrows, Home/End, Insert/Delete, PageUp/PageDown, and F1-F12 carry their modifiers to terminal applications; combined Shift/Ctrl/Option/Command keys remain distinct from plain keys. macOS menu shortcuts such as ⌃⌘F (full screen) never reach the terminal, and a Command chord that the active terminal encoding cannot represent is not sent as a different key
 - Kitty keyboard protocol for enhanced key handling, including distinct modified Enter, Tab, Backspace, and Escape keys and negotiated press/repeat/release reporting for functional and control keys; legacy Shift+Enter uses the xterm modified-key sequence

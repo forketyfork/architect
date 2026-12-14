@@ -23,6 +23,7 @@ pub const Handler = struct {
     shell: *shell_mod.Shell,
     readonly: ReadonlyHandler,
     semantic_failure: bool = false,
+    reported_focus: ?bool = null,
 
     pub fn init(terminal: *ghostty_vt.Terminal, shell: *shell_mod.Shell) Handler {
         return .{
@@ -60,6 +61,13 @@ pub const Handler = struct {
         comptime action: ghostty_vt.StreamAction.Tag,
         value: ghostty_vt.StreamAction.Value(action),
     ) !void {
+        // A disable and re-enable can arrive in the same PTY read. The new
+        // subscriber needs its initial state even if focus never moved.
+        if (action == .set_mode or action == .restore_mode) {
+            if (value.mode == .focus_event and !self.terminal.modes.get(.focus_event)) {
+                self.reported_focus = null;
+            }
+        }
         switch (action) {
             .device_attributes => try self.handleDeviceAttributes(value),
             .device_status => try self.handleDeviceStatus(value.request),

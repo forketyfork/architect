@@ -5,8 +5,47 @@ const std = @import("std");
 const builtin = @import("builtin");
 const app_state = @import("app_state.zig");
 const key_spec = @import("key_spec.zig");
+const vt_stream = @import("../vt_stream.zig");
+const vt_input = @import("ghostty-vt").input;
+const log = std.log.scoped(.input_keys);
 
 const SessionState = session_state.SessionState;
+
+pub const TerminalFocus = struct {
+    // Grid compaction reorders pointers. The session storage stays put,
+    // and each new shell gets a fresh VT stream.
+    target: ?*SessionState = null,
+
+    pub fn update(self: *TerminalFocus, selected: *SessionState, window_focused: bool) void {
+        const previous = self.target;
+        self.target = if (window_focused) selected else null;
+        if (previous == self.target) return;
+        if (previous) |session| self.sync(session);
+        if (self.target) |session| self.sync(session);
+    }
+
+    pub fn sync(self: TerminalFocus, session: *SessionState) void {
+        if (!session.spawned or session.dead) return;
+        const stream = &(session.stream orelse return);
+        const terminal = stream.handler.terminal;
+        const focused = self.target == session;
+        terminal.flags.focused = focused;
+        if (!terminal.modes.get(.focus_event) or stream.handler.reported_focus == focused) return;
+
+        sendFocus(session, focused) catch |err| {
+            log.warn("session {d}: failed to report focus: {}", .{ session.id, err });
+            return;
+        };
+        stream.handler.reported_focus = focused;
+    }
+
+    fn sendFocus(session: *SessionState, focused: bool) !void {
+        var buf: [vt_input.max_focus_encode_size]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try vt_input.encodeFocus(&writer, if (focused) .gained else .lost);
+        try session.sendInput(writer.buffered());
+    }
+};
 
 pub const KeyTarget = struct {
     session_id: usize,
@@ -257,10 +296,19 @@ const KeyInputTestSession = struct {
             stream.nextSlice(kitty_flags);
         }
         self.session.terminal = terminal;
+        self.session.stream = null;
         return self;
     }
 
+    fn attachStream(self: *KeyInputTestSession) !*vt_stream.StreamType {
+        const terminal = &(self.session.terminal orelse return error.MissingTerminal);
+        const shell = &(self.session.shell orelse return error.MissingShell);
+        self.session.stream = vt_stream.initStream(std.testing.allocator, terminal, shell);
+        return &(self.session.stream orelse return error.MissingStream);
+    }
+
     fn deinit(self: *KeyInputTestSession) void {
+        if (self.session.stream) |*stream| stream.deinit();
         if (self.session.terminal) |*terminal| terminal.deinit(std.testing.allocator);
         self.session.pending_write.deinit(std.testing.allocator);
         _ = std.c.close(self.pipe_fds[0]);
@@ -279,6 +327,75 @@ const KeyInputTestSession = struct {
         }
     }
 };
+
+test "focus reports follow the selected session only while its window has focus" {
+    var first = try KeyInputTestSession.init(7, "");
+    defer first.deinit();
+    var second = try KeyInputTestSession.init(8, "");
+    defer second.deinit();
+    const first_stream = try first.attachStream();
+    const second_stream = try second.attachStream();
+
+    var focus: TerminalFocus = .{};
+    focus.update(&first.session, true);
+    try first.expectOutput("");
+    first_stream.nextSlice("\x1b[?10");
+    focus.sync(&first.session);
+    try first.expectOutput("");
+    first_stream.nextSlice("04h");
+    second_stream.nextSlice("\x1b[?1004h");
+    focus.sync(&first.session);
+    focus.sync(&second.session);
+    try first.expectOutput("\x1b[I");
+    try second.expectOutput("\x1b[O");
+
+    focus.update(&second.session, true);
+    focus.update(&second.session, true);
+    focus.sync(&second.session);
+    try second.session.sendInput("x");
+    try first.expectOutput("\x1b[O");
+    try second.expectOutput("\x1b[Ix");
+
+    focus.update(&second.session, false);
+    focus.update(&first.session, false);
+    try second.expectOutput("\x1b[O");
+    try first.expectOutput("");
+    focus.update(&first.session, true);
+    try first.expectOutput("\x1b[I");
+    try second.expectOutput("");
+}
+
+test "focus reporting follows mode changes within one PTY read and stops on reset or exit" {
+    var fixture = try KeyInputTestSession.init(7, "");
+    defer fixture.deinit();
+    const session = &fixture.session;
+    const fixture_stream = try fixture.attachStream();
+    var focus: TerminalFocus = .{};
+    focus.update(session, true);
+    fixture_stream.nextSlice("\x1b[?1004h");
+    focus.sync(session);
+    try fixture.expectOutput("\x1b[I");
+    fixture_stream.nextSlice("\x1b[?1004l\x1b[?1004h");
+    focus.sync(session);
+    try fixture.expectOutput("\x1b[I");
+    fixture_stream.nextSlice("\x1b[?1004s\x1b[?1004l\x1b[?1004r");
+    focus.sync(session);
+    try fixture.expectOutput("\x1b[I");
+    fixture_stream.nextSlice("\x1b[?1004h");
+    focus.sync(session);
+    try fixture.expectOutput("");
+    fixture_stream.nextSlice("\x1b[?1004l");
+    focus.update(session, false);
+    try fixture.expectOutput("");
+    fixture_stream.nextSlice("\x1b[?1004h\x1bc");
+    focus.sync(session);
+    focus.update(session, true);
+    try fixture.expectOutput("");
+    fixture_stream.nextSlice("\x1b[?1004h");
+    session.dead = true;
+    focus.update(session, false);
+    try fixture.expectOutput("");
+}
 
 test "terminal key ownership preserves repeats and releases across focus changes" {
     var original = try KeyInputTestSession.init(7, "\x1b[>3u");
