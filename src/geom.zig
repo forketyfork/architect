@@ -12,7 +12,7 @@ pub fn containsPoint(r: Rect, x: c_int, y: c_int) bool {
 }
 
 pub fn area(r: Rect) c_int {
-    return r.w + r.h;
+    return r.w * r.h;
 }
 
 test "area of a rectangle is width times height" {
