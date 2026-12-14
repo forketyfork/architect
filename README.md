@@ -109,12 +109,6 @@ cp -r $(brew --prefix)/Cellar/architect/*/Architect.app /Applications/
 architect-mcp
 ```
 
-Or install directly without tapping:
-```bash
-brew install https://raw.githubusercontent.com/forketyfork/architect/main/Formula/architect.rb
-cp -r $(brew --prefix)/Cellar/architect/*/Architect.app /Applications/
-```
-
 ### Build from Source
 
 See [`docs/development.md`](docs/development.md) for the full development setup. Quick start:
