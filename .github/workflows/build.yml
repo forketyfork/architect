@@ -1,4 +1,5 @@
 name: Build
+# The build job below is the required status check of main.
 
 on:
   push:
