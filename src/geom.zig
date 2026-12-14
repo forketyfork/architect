@@ -11,6 +11,7 @@ pub fn containsPoint(r: Rect, x: c_int, y: c_int) bool {
     return x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h;
 }
 
+/// Area of the rectangle in pixels.
 pub fn area(r: Rect) c_int {
     return r.w * r.h;
 }
