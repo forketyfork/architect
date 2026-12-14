@@ -168,3 +168,5 @@ After the binaries are built, the `update-formula` job downloads the tag's sourc
 Each release includes `architect-macos-arm64.tar.gz` (Apple Silicon). The archive contains `Architect.app` with both `Contents/MacOS/architect` and the stdio MCP helper `Contents/MacOS/architect-mcp`.
 
 The release archive is built on a GitHub-hosted macOS arm64 runner.
+
+The QA branches qa/am-* exercise the Air auto-merge loop on this repository.
