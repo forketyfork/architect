@@ -60,6 +60,7 @@ test {
     _ = @import("env.zig");
     _ = @import("font.zig");
     _ = @import("font_cache.zig");
+    _ = @import("geom.zig");
     _ = @import("gfx/shimmer.zig");
     _ = @import("gfx/material.zig");
     _ = @import("anim/easing.zig");
