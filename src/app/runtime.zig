@@ -2874,13 +2874,14 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     var last_input_ns: i128 = 0;
     var next_wait_timeout_ms: ?c_int = null;
     var first_frame = true;
+    var terminal_focus: input_keys.TerminalFocus = .{};
+    var window_focused = (c.SDL_GetWindowFlags(sdl.window) & c.SDL_WINDOW_INPUT_FOCUS) != 0;
     while (running) {
         window_position_repair.check(sdl.window);
         var next_event = waitForNextFrame(next_wait_timeout_ms);
         const frame_start_ns: i128 = clock.nowNanos(io);
         const now = clock.nowMillis(io);
         const window_flags = c.SDL_GetWindowFlags(sdl.window);
-        const window_focused = (window_flags & c.SDL_WINDOW_INPUT_FOCUS) != 0;
         const window_occluded = (window_flags & c.SDL_WINDOW_OCCLUDED) != 0;
         metrics_mod.increment(.loop_iterations);
         if (relaunch_trace_frames > 0) {
@@ -2902,6 +2903,14 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                 break;
             }
             if (platform.isWakeEvent(&sdl, &event)) continue;
+            // Preserve focus edges and their order relative to keystrokes
+            // even when SDL delivers several events in the same frame.
+            switch (event.type) {
+                c.SDL_EVENT_WINDOW_FOCUS_GAINED => window_focused = true,
+                c.SDL_EVENT_WINDOW_FOCUS_LOST => window_focused = false,
+                else => {},
+            }
+            defer terminal_focus.update(sessions[anim_state.focused_session], window_focused);
             if (anim_state.focused_session != last_focused_session) {
                 const previous_session = last_focused_session;
                 input_text.clearImeComposition(sessions[previous_session], &ime_composition) catch |err| {
@@ -3654,6 +3663,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
 
         pty_wake_pending.store(false, .seq_cst);
 
+        window_focused = (c.SDL_GetWindowFlags(sdl.window) & c.SDL_WINDOW_INPUT_FOCUS) != 0;
+        terminal_focus.update(sessions[anim_state.focused_session], window_focused);
         for (sessions) |session| {
             if (relaunch_trace_frames > 0 and session.spawned) {
                 log.info("frame trace before process session idx={d} id={d}", .{ session.slot_index, session.id });
@@ -3664,6 +3675,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
                 session.failAndTerminate();
                 continue;
             };
+            terminal_focus.sync(session);
             session.flushPendingWrites() catch |err| {
                 reportSessionFailure(session, err, "flush_pending_writes");
                 session.failAndTerminate();
@@ -3791,6 +3803,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         };
         for (control_requests.items) |*request| {
             handleControlRequest(&spawn_context, &control_host, request, &control_terminations);
+            terminal_focus.update(sessions[anim_state.focused_session], window_focused);
         }
         if (control_quit_requested and !quit_teardown.active) {
             log.info("control request quits the app", .{});
@@ -4280,6 +4293,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
         };
 
         handleTerminations(&spawn_context, sessions, &render_cache, &control_terminations);
+        terminal_focus.update(sessions[anim_state.focused_session], window_focused);
         agent_control.reconcileBoard(allocator, io, &agent_board, sessions, &agent_board_scratch);
 
         var animation_settled = false;

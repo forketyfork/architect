@@ -321,6 +321,16 @@ session.pending_write buffer
 PTY write() -> shell process stdin
 ```
 
+For xterm focus reporting (DEC private mode 1004), only the selected
+session in the active window has focus, in both grid and full view.
+Architect reports the initial state on opt-in, as Ghostty does, so a
+program started in a background tile can immediately tell it is inactive.
+The runtime tracks the session across grid reordering. It reconciles SDL
+events, control requests and UI actions with each session's VT stream.
+The stream remembers the last report for that subscription. A focus change
+goes through ghostty-vt's input encoder and the session input path as
+CSI I (in) or CSI O (out). Switching views alone sends nothing.
+
 Architect adapts SDL functional and control keys to ghostty-vt's shared key
 encoder and passes the focused terminal's encoding options, including cursor
 and keypad modes, modifyOtherKeys, and the active Kitty flags. Exact macOS
