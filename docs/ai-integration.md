@@ -28,7 +28,7 @@ Helper paths:
 
 - Source builds: `zig-out/bin/architect-mcp`
 - Release app bundle: `Architect.app/Contents/MacOS/architect-mcp`
-- Homebrew: `architect-mcp` on `PATH`, with the app-bundle path under `$(brew --prefix)/Cellar/architect/<version>/Architect.app/Contents/MacOS/architect-mcp` as a fallback
+- Homebrew: `architect-mcp` on `PATH`, with the app-bundle path under `/Applications/Architect.app/Contents/MacOS/architect-mcp` as a fallback
 
 ### Claude Code: automatic, per session
 

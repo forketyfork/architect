@@ -15,7 +15,7 @@ class ReleaseWorkflow(unittest.TestCase):
     # Check the small set of security-sensitive declarations verbatim. Only
     # GitHub evaluates Actions expressions, but the actual shell runs here.
     workflow = (SCRIPTS.parent / ".github/workflows/release.yaml").read_text()
-    preflight, build, formula = re.split(r"^  (?:build-macos|update-formula):$", workflow, flags=re.M)
+    preflight, build, cask = re.split(r"^  (?:build-macos|update-cask):$", workflow, flags=re.M)
 
     def test_signing_gate_matches_credentials_used_by_release_steps(self):
         self.assertIn("    if: ${{ !github.event.repository.fork }}", self.preflight.splitlines())
@@ -58,12 +58,23 @@ class ReleaseWorkflow(unittest.TestCase):
         ])
         self.assertIn(permissions[1], self.build)
 
-    def test_publishing_and_formula_update_require_a_version_tag_push(self):
+    def test_publishing_and_cask_update_require_a_version_tag_push(self):
         publish = self.build.split("      - name: Create Release\n")[1]
         condition = "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
         self.assertIn("        " + condition, publish.splitlines())
-        self.assertIn("    " + condition, self.formula.splitlines())
-        self.assertIn("    needs: build-macos", self.formula.splitlines())
+        self.assertIn("    " + condition, self.cask.splitlines())
+        self.assertIn("    needs: build-macos", self.cask.splitlines())
+
+    def test_cask_names_only_the_bytes_the_build_signed(self):
+        # The archive checksum leaves the signing job as an output of the step
+        # that verified the archive, and update_cask.py must be given it.
+        self.assertIn("archive-sha256: ${{ steps.package.outputs.sha256 }}", self.build)
+        package = self.build.split("      - name: Package and verify release archive\n")[1].split("      - name:")[0]
+        self.assertIn("        id: package", package)
+        self.assertLess(package.index("stapler validate"), package.index('>> "$GITHUB_OUTPUT"'))
+        self.assertIn("ARCHIVE_SHA256: ${{ needs.build-macos.outputs.archive-sha256 }}", self.cask)
+        self.assertIn('--expected-sha256 "$ARCHIVE_SHA256"', self.cask)
+        self.assertIn("releases/download/${TAG}/architect-macos-arm64.tar.gz", self.cask)
 
 
 class MacOSRelease(unittest.TestCase):

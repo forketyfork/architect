@@ -85,28 +85,29 @@ open Architect.app
 
 ### Homebrew (macOS)
 
-**Prerequisites**: Xcode Command Line Tools must be installed:
+Homebrew installs the same Developer ID signed and notarized `Architect.app` as the release download, into `/Applications`:
 ```bash
-xcode-select --install
-```
-
-The formula automatically selects the compatible macOS SDK when Zig
-encounters the arm64e-only SDK shipped with newer macOS toolchains.
-
-Homebrew builds from source locally. Apple's release notarization ticket applies only to the pre-built download.
-```bash
-# Tap the repository (note: requires full repo URL since the formula is in the main repo)
+# Tap the repository (requires the full repo URL because the cask lives in the main repo)
 brew tap forketyfork/architect https://github.com/forketyfork/architect
 
-# Install architect
-brew install architect
-
-# Copy the app to your Applications folder
-cp -r $(brew --prefix)/Cellar/architect/*/Architect.app /Applications/
+# Install Architect
+brew install --cask forketyfork/architect/architect
 
 # MCP clients can use the helper on PATH
 architect-mcp
 ```
+
+Update with `brew upgrade --cask architect`. Homebrew verifies the archive's checksum before installing.
+
+**Upgrading from the source-building formula.** Earlier versions of this tap built Architect from source with a formula. `brew update` migrates that install on its own: it unlinks the formula and installs the cask. Afterwards, remove the old formula:
+```bash
+brew uninstall --formula architect
+```
+If you copied `Architect.app` to `/Applications` yourself, as the old instructions said, Homebrew refuses to replace that copy and the migration stops with "already an App". Replace the copy with the notarized build:
+```bash
+brew install --cask --force architect
+```
+Do not use `--adopt`: it keeps your existing, locally built copy instead of installing the notarized one.
 
 ### Build from Source
 
@@ -161,9 +162,9 @@ For release downloads, use:
 ./Architect.app/Contents/MacOS/architect-mcp
 ```
 
-For Homebrew installs, `architect-mcp` is also symlinked onto `PATH`; the app-bundle fallback is:
+For Homebrew installs, `architect-mcp` is also symlinked onto `PATH`; the app-bundle path is:
 ```bash
-$(brew --prefix)/Cellar/architect/$(brew list --versions architect | awk '{print $2}')/Architect.app/Contents/MacOS/architect-mcp
+/Applications/Architect.app/Contents/MacOS/architect-mcp
 ```
 
 ## Configuration
