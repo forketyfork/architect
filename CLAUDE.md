@@ -224,7 +224,7 @@ The `<= len` pattern is only correct when `pos` represents a position *after* pr
 - Documentation updates should be part of the same PR as the code changes.
 
 ## Repo Notes
-- The Release workflow (`.github/workflows/release.yaml`) requires seven `APPLE_*` GitHub secrets for Developer ID signing and notarization (`scripts/bundle-macos.sh`, `scripts/notarize-macos.sh`); it hard-fails fast if any are missing, including on `workflow_dispatch`. See `docs/development.md` "Code Signing and Notarization Setup" for the full list and setup steps. Local/dev use of `bundle-macos.sh` is unaffected and still ad-hoc signs by default.
+- Release signing and notarization use separate steps and six Apple secrets (see `docs/development.md`). Keep credentials out of build steps and logs. Only a version tag push can publish, and only after the extracted archive passes signature and ticket validation. Local bundles use ad-hoc signing by default.
 - Architect is a Zig app using the ghostty-vt dependency fetched via the Zig package manager; avoid reintroducing a checked-out `ghostty/` path assumption.
 - Every artifact whose module imports ghostty-vt must set `.use_llvm = true`: Zig's self-hosted x86_64 backend (the Debug default on x86_64 Linux) miscompiles ghostty-vt's vectorized code, and the tests crash with general protection faults only on the Linux CI job.
 - ghostty-vt dirty bits (`Terminal.flags.dirty`, `Screen.dirty`, `Page.dirty`, `Row.dirty`) are consumed and cleared only by the renderer after refreshing a session's cache texture. Never clear them anywhere else, and never bump `render_epoch` for output that did not change them.

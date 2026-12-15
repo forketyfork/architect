@@ -159,7 +159,9 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The release workflow signs each app bundle with a Developer ID Application certificate (hardened runtime + secure timestamp) and submits it to Apple's notary service before packaging, using [`scripts/bundle-macos.sh`](../scripts/bundle-macos.sh) and [`scripts/notarize-macos.sh`](../scripts/notarize-macos.sh). The workflow fails fast if the required secrets (below) are not configured — this applies to `workflow_dispatch` runs too, so a maintainer without the secrets set up cannot produce a release build. Local/dev use of `scripts/bundle-macos.sh` is unaffected: without `APPLE_SIGNING_IDENTITY` set, it still ad-hoc signs (`codesign --sign -`) as before.
+The Release workflow bundles the app, then signs its libraries, MCP helper and app with Developer ID, the hardened runtime and secure timestamps. [Signing](../scripts/sign-macos.sh) uses a temporary keychain with a fresh password. The keychain is deleted before [notarization](../scripts/notarize-macos.sh). The workflow requires Apple's `Accepted` result, staples the ticket, checks Gatekeeper and verifies the signature and ticket again after extracting the archive.
+
+Only a `v*` tag push publishes a release and starts the formula update. A tag push with missing credentials fails before building. Manual runs with missing credentials warn and skip the build. Forks skip the release workflow jobs. For local testing, `scripts/bundle-macos.sh` uses ad-hoc signing by default.
 
 Pull request CI (`.github/workflows/build.yml`) builds, tests, and lints on Linux and Apple Silicon, so a problem that only affects the macOS release target shows up before the tag. Intel Macs are not supported, so neither workflow has an Intel runner.
 
@@ -173,44 +175,21 @@ The QA branches qa/am-* exercise the Air auto-merge loop on this repository.
 
 ### Code Signing and Notarization Setup
 
-The release workflow requires these GitHub Actions repository secrets:
+Use an Apple Developer Program account. In Keychain Access, export the **Developer ID Application** certificate and its private key together as a password-protected PKCS#12 file. In [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api), create a team API key with the Developer role. Download its private key when you create it and keep it in secure storage.
 
-| Secret | Purpose |
+Add these repository secrets in **Settings → Secrets and variables → Actions**. Keep key material out of terminal output, shell history and the checkout.
+
+| Secret | Value |
 | --- | --- |
-| `APPLE_CERTIFICATE_P12` | Base64-encoded Developer ID Application certificate + private key (`.p12`) |
-| `APPLE_CERTIFICATE_PASSWORD` | Password used when exporting the `.p12` |
-| `APPLE_SIGNING_IDENTITY` | Certificate common name, e.g. `Developer ID Application: Jane Doe (TEAMID1234)` |
-| `APPLE_KEYCHAIN_PASSWORD` | Password for the temporary CI keychain (any random string; only used within the job) |
-| `APPLE_API_KEY_ID` | Key ID of an App Store Connect API key used for notarization |
-| `APPLE_API_ISSUER_ID` | Issuer ID for the same API key |
-| `APPLE_API_KEY_P8` | Full contents of the API key's `.p8` file |
+| `APPLE_CERTIFICATE_P12` | Base64-encoded PKCS#12 file |
+| `APPLE_CERTIFICATE_PASSWORD` | Export password |
+| `APPLE_SIGNING_IDENTITY` | Full certificate common name, including the `Developer ID Application: ` prefix and team ID |
+| `APPLE_API_KEY_ID` | App Store Connect team key ID |
+| `APPLE_API_ISSUER_ID` | Team issuer ID |
+| `APPLE_API_KEY_P8` | Complete multiline private key from the downloaded file |
 
-One-time setup, assuming an active Apple Developer Program membership:
+### Verify a release candidate
 
-1. **Create the Developer ID Application certificate.**
-   - Open Keychain Access → Certificate Assistant → Request a Certificate from a Certificate Authority, save the CSR to disk.
-   - In [Apple Developer → Certificates](https://developer.apple.com/account/resources/certificates/list), create a new certificate, choose **Developer ID Application**, and upload the CSR.
-   - Download the issued certificate and double-click it to install it into your login keychain.
-2. **Export it as a `.p12`.**
-   - In Keychain Access, find the certificate (it will show a disclosure triangle with the matching private key underneath), select both the certificate and the key, right-click → Export 2 items…
-   - Save as `architect-signing.p12` and set an export password — this becomes `APPLE_CERTIFICATE_PASSWORD`.
-3. **Base64-encode the `.p12`** for storage as a secret:
-   ```bash
-   base64 -i architect-signing.p12 | pbcopy
-   ```
-   Paste the result as `APPLE_CERTIFICATE_P12`.
-4. **Determine the signing identity string:**
-   ```bash
-   security find-identity -v -p codesign
-   ```
-   Copy the quoted name (e.g. `Developer ID Application: Jane Doe (TEAMID1234)`) as `APPLE_SIGNING_IDENTITY`.
-5. **Create an App Store Connect API key for notarization.**
-   - Go to [App Store Connect → Users and Access → Integrations → Team Keys](https://appstoreconnect.apple.com/access/integrations/api).
-   - Create a new key with the **Developer** role (sufficient for notarization).
-   - Download the `.p8` file immediately — it can only be downloaded once. Its contents become `APPLE_API_KEY_P8`.
-   - Note the **Key ID** (`APPLE_API_KEY_ID`) and **Issuer ID** (`APPLE_API_ISSUER_ID`) shown on the same page.
-6. **Pick a random string** for `APPLE_KEYCHAIN_PASSWORD` (e.g. `openssl rand -base64 32`); it only protects the ephemeral keychain created during the CI job.
-7. **Add all seven secrets** under the repository's Settings → Secrets and variables → Actions.
-8. Verify by running the Release workflow manually (`workflow_dispatch`) before pushing a real tag, or by pushing a tag once satisfied.
+Run **Actions → Release → Run workflow** on a trusted ref with the signing configuration in place. A manual run submits the app to Apple and uploads a workflow artifact without publishing a release or updating Homebrew. Confirm the build ran, download the artifact in a browser, and extract the tarball on an Apple Silicon Mac. Leave quarantine intact. Check that Finder opens Architect, that a terminal starts, and that an MCP client can connect to the bundled helper.
 
-Delete the local `.p12`/CSR files after uploading the secrets — the CI keychain that imports the certificate is created fresh and deleted at the end of every job run.
+Pull request tests use stand-ins for Apple's tools to exercise the signing order, cleanup, and rejection paths. Only a signed run verifies the certificate, Apple's service and Gatekeeper together.

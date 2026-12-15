@@ -1,61 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 1 ]]; then
-    echo "Usage: $0 <path-to-App.app>"
-    echo "Requires APPLE_API_KEY_ID, APPLE_API_ISSUER_ID, APPLE_API_KEY_PATH in the environment."
-    exit 1
-fi
-
-APP_PATH="$1"
-
+app="${1:?Usage: notarize-macos.sh <path-to-App.app>}"
 : "${APPLE_API_KEY_ID:?APPLE_API_KEY_ID is required}"
 : "${APPLE_API_ISSUER_ID:?APPLE_API_ISSUER_ID is required}"
-: "${APPLE_API_KEY_PATH:?APPLE_API_KEY_PATH is required}"
+: "${APPLE_API_KEY_P8:?APPLE_API_KEY_P8 is required}"
 
-if [[ ! -d "$APP_PATH" ]]; then
-    echo "Error: app bundle not found: $APP_PATH"
+umask 077
+work_dir="$(mktemp -d)"
+trap 'rm -rf "$work_dir"' EXIT
+printf '%s' "$APPLE_API_KEY_P8" > "$work_dir/key.p8"
+unset APPLE_API_KEY_P8
+
+ditto -c -k --keepParent "$app" "$work_dir/app.zip"
+echo "Submitting to Apple for notarization..."
+if ! xcrun notarytool submit "$work_dir/app.zip" \
+    --key "$work_dir/key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
+    --wait --timeout 20m --output-format json > "$work_dir/submission.json" 2>/dev/null; then
+    echo "notarytool submit failed. Check API credentials and run xcrun notarytool history with the team key." >&2
     exit 1
 fi
+rm "$work_dir/key.p8"
 
-WORK_DIR="$(mktemp -d)"
-ZIP_PATH="$WORK_DIR/$(basename "${APP_PATH%.app}")-notarize.zip"
-SUBMISSION_OUTPUT="$WORK_DIR/submission.json"
+# Print only the submission identifier for log lookup, never the raw service response.
+python3 - "$work_dir/submission.json" <<'PY'
+import json
+import sys
+from uuid import UUID
 
-cleanup() {
-    rm -rf "$WORK_DIR"
-}
-trap cleanup EXIT
+with open(sys.argv[1]) as response:
+    result = json.load(response)
+print("Apple submission", UUID(result["id"]))
+if result.get("status") != "Accepted":
+    sys.exit("Apple did not accept the app. Inspect the submission with notarytool log.")
+PY
 
-echo "Zipping $APP_PATH for notarization submission..."
-ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
-
-echo "Submitting to Apple notary service (this can take a few minutes)..."
-if ! xcrun notarytool submit "$ZIP_PATH" \
-    --key "$APPLE_API_KEY_PATH" \
-    --key-id "$APPLE_API_KEY_ID" \
-    --issuer "$APPLE_API_ISSUER_ID" \
-    --wait \
-    --output-format json | tee "$SUBMISSION_OUTPUT"; then
-    echo "Notarization submission failed." >&2
-    submission_id=$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SUBMISSION_OUTPUT" | head -1)
-    if [[ -n "$submission_id" ]]; then
-        echo "Fetching notary log for submission $submission_id..." >&2
-        xcrun notarytool log "$submission_id" \
-            --key "$APPLE_API_KEY_PATH" \
-            --key-id "$APPLE_API_KEY_ID" \
-            --issuer "$APPLE_API_ISSUER_ID" || true
-    fi
-    exit 1
-fi
-
-echo "Stapling notarization ticket to $APP_PATH..."
-xcrun stapler staple "$APP_PATH"
-
-echo "Validating stapled ticket..."
-xcrun stapler validate "$APP_PATH"
-
-echo "Assessing Gatekeeper acceptance..."
-spctl --assess --type execute --verbose "$APP_PATH"
-
-echo "Notarization complete."
+xcrun stapler staple "$app"
+xcrun stapler validate "$app"
+spctl --assess --type execute "$app"
