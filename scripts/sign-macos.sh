@@ -35,11 +35,23 @@ printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$work_dir/certificate.
 unset APPLE_CERTIFICATE_P12
 keychain_command create-keychain -p "$password" "$keychain"
 keychain_command unlock-keychain -p "$password" "$keychain"
+keychain_command set-keychain-settings -lut 3600 "$keychain"
 keychain_command import "$work_dir/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 unset APPLE_CERTIFICATE_PASSWORD
 rm "$work_dir/certificate.p12"
 keychain_command set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
 unset password
+
+# Puts the keychain on the user search list so codesign can resolve the identity by name.
+# Deleting the keychain at exit removes it from the list again.
+search_list=()
+while IFS= read -r entry; do
+    entry="${entry#"${entry%%[![:space:]]*}"}"
+    entry="${entry%\"}"
+    entry="${entry#\"}"
+    [[ -n $entry ]] && search_list+=("$entry")
+done < <(security list-keychains -d user 2>/dev/null)
+keychain_command list-keychains -d user -s "$keychain" ${search_list[@]+"${search_list[@]}"}
 
 # Describes how the configured identity relates to each identity in the keychain without printing names.
 describe_identities() {
