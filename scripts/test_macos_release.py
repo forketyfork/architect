@@ -98,6 +98,13 @@ case "$1" in
     create-keychain) touch "$4" ;;
     import) test "$(cat "$2")" = fixture ;;
     delete-keychain) rm "$2" ;;
+    list-keychains)
+        if [[ ${4:-} == -s ]]; then
+            [[ $5 == */signing.keychain-db && $6 == /fixture/login.keychain-db ]]
+        else
+            echo '    "/fixture/login.keychain-db"'
+        fi
+        ;;
     find-identity) echo '  1) 0123ABCD "Developer ID Application: fixture"' ;;
 esac
 echo "fixture" >&2
