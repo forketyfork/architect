@@ -1,12 +1,69 @@
-"""Exercise release scripts with stand-ins for the macOS tools on both CI hosts."""
+"""Exercise release policy and signing scripts without Apple credentials."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 
 SCRIPTS = Path(__file__).resolve().parent
+
+
+class ReleaseWorkflow(unittest.TestCase):
+    # Check the small set of security-sensitive declarations verbatim. Only
+    # GitHub evaluates Actions expressions, but the actual shell runs here.
+    workflow = (SCRIPTS.parent / ".github/workflows/release.yaml").read_text()
+    preflight, build, formula = re.split(r"^  (?:build-macos|update-formula):$", workflow, flags=re.M)
+
+    def test_signing_gate_matches_credentials_used_by_release_steps(self):
+        self.assertIn("    if: ${{ !github.event.repository.fork }}", self.preflight.splitlines())
+        self.assertIn("      ready: ${{ steps.check.outputs.ready }}", self.preflight.splitlines())
+        self.assertIn("    needs: check-signing", self.build.splitlines())
+        self.assertIn("    if: needs.check-signing.outputs.ready == 'true'", self.build.splitlines())
+        expression = self.preflight.split("READY: >-")[1].split("run: |")[0].strip()
+        required = re.findall(r"secrets\.(APPLE_\w+)", self.build)
+        self.assertEqual(len(set(required)), 6)
+        self.assertTrue(expression.startswith("${{") and expression.endswith("}}"))
+        checks = expression[3:-2].split("&&")
+        self.assertCountEqual(
+            [check.strip() for check in checks],
+            [f"secrets.{name} != ''" for name in required],
+        )
+
+    def test_preflight_on_tag_push_and_manual_dispatch(self):
+        script = textwrap.dedent(self.preflight.split("run: |")[1])
+        self.assertNotIn("${{", script)
+        for event, ready, status, output in (
+            ("push", "false", 1, ""),
+            ("workflow_dispatch", "false", 0, "ready=false"),
+            ("push", "true", 0, "ready=true"),
+            ("workflow_dispatch", "true", 0, "ready=true"),
+        ):
+            with self.subTest(event=event, ready=ready), tempfile.NamedTemporaryFile() as step:
+                result = subprocess.run(
+                    ["bash", "-e", "-c", script],
+                    env={"GITHUB_EVENT_NAME": event, "READY": ready, "GITHUB_OUTPUT": step.name},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(step.read().decode().strip(), output)
+
+    def test_only_the_release_job_gets_write_access(self):
+        blocks = re.finditer(r"(?m)^( *)permissions:.*\n(?:\1  .+\n)*", self.workflow)
+        permissions = [match.group() for match in blocks]
+        self.assertEqual([textwrap.dedent(block).strip() for block in permissions], [
+            "permissions:\n  contents: read", "permissions:\n  contents: write",
+        ])
+        self.assertIn(permissions[1], self.build)
+
+    def test_publishing_and_formula_update_require_a_version_tag_push(self):
+        publish = self.build.split("      - name: Create Release\n")[1]
+        condition = "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+        self.assertIn("        " + condition, publish.splitlines())
+        self.assertIn("    " + condition, self.formula.splitlines())
+        self.assertIn("    needs: build-macos", self.formula.splitlines())
 
 
 class MacOSRelease(unittest.TestCase):
@@ -51,6 +108,11 @@ if [[ $1 == --verify ]]; then
 else
     [[ "$*" == *"--options runtime"* && "$*" == *"--timestamp"* ]]
     [[ "$*" == *"--keychain "* && "$*" == *"--sign Developer ID Application: fixture"* ]]
+    if [[ ${!#} == *.app ]]; then
+        [[ "$*" == *"--entitlements "*/macos/Architect.entitlements* ]]
+    else
+        [[ "$*" != *"--entitlements"* ]]
+    fi
     basename "${!#}" >> "$TRACE"
 fi
 echo "fixture" >&2

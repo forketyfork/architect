@@ -192,4 +192,6 @@ Add these repository secrets in **Settings → Secrets and variables → Actions
 
 Run **Actions → Release → Run workflow** on a trusted ref with the signing configuration in place. A manual run submits the app to Apple and uploads a workflow artifact without publishing a release or updating Homebrew. Confirm the build ran, download the artifact in a browser, and extract the tarball on an Apple Silicon Mac. Leave quarantine intact. Check that Finder opens Architect, that a terminal starts, and that an MCP client can connect to the bundled helper.
 
-Pull request tests use stand-ins for Apple's tools to exercise the signing order, cleanup, and rejection paths. Only a signed run verifies the certificate, Apple's service and Gatekeeper together.
+Pull request tests run the release preflight with simulated push and manual events. They check the workflow's permission declarations, credential checks and publication conditions. Stand-ins for Apple's tools exercise signing order, cleanup and rejection paths. The app alone receives the privacy entitlements. The MCP helper relays requests over standard I/O and the local control socket.
+
+GitHub evaluates the workflow expressions and grants token permissions at runtime. A signed manual run checks integration with Apple and Gatekeeper. Publication and the formula update run only on a version tag push.
