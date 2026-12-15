@@ -159,7 +159,9 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The release workflow packages ad-hoc-signed app bundles with local `codesign --sign -`. It does not import macOS signing certificates, does not produce Developer ID-signed artifacts, and does not notarize the app. Release downloads therefore still require clearing the quarantine attribute after extraction, as described in the README installation instructions. You can also run the Release workflow manually with `workflow_dispatch` to validate the packaging flow before pushing a real release tag.
+The Release workflow bundles the app, then signs its libraries, MCP helper and app with Developer ID, the hardened runtime and secure timestamps. [Signing](../scripts/sign-macos.sh) uses a temporary keychain with a fresh password. The keychain is deleted before [notarization](../scripts/notarize-macos.sh). The workflow requires Apple's `Accepted` result, staples the ticket, checks Gatekeeper and verifies the signature and ticket again after extracting the archive.
+
+Only a `v*` tag push publishes a release and starts the formula update. A tag push with missing credentials fails before building. Manual runs with missing credentials warn and skip the build. Forks skip the release workflow jobs. For local testing, `scripts/bundle-macos.sh` uses ad-hoc signing by default.
 
 Pull request CI (`.github/workflows/build.yml`) builds, tests, and lints on Linux and Apple Silicon, so a problem that only affects the macOS release target shows up before the tag. Intel Macs are not supported, so neither workflow has an Intel runner.
 
@@ -170,3 +172,26 @@ Each release includes `architect-macos-arm64.tar.gz` (Apple Silicon). The archiv
 The release archive is built on a GitHub-hosted macOS arm64 runner.
 
 The QA branches qa/am-* exercise the Air auto-merge loop on this repository.
+
+### Code Signing and Notarization Setup
+
+Use an Apple Developer Program account. In Keychain Access, export the **Developer ID Application** certificate and its private key together as a password-protected PKCS#12 file. In [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api), create a team API key with the Developer role. Download its private key when you create it and keep it in secure storage.
+
+Add these repository secrets in **Settings → Secrets and variables → Actions**. Keep key material out of terminal output, shell history and the checkout.
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_CERTIFICATE_P12` | Base64-encoded PKCS#12 file |
+| `APPLE_CERTIFICATE_PASSWORD` | Export password |
+| `APPLE_SIGNING_IDENTITY` | Full certificate common name, including the `Developer ID Application: ` prefix and team ID |
+| `APPLE_API_KEY_ID` | App Store Connect team key ID |
+| `APPLE_API_ISSUER_ID` | Team issuer ID |
+| `APPLE_API_KEY_P8` | Complete multiline private key from the downloaded file |
+
+### Verify a release candidate
+
+Run **Actions → Release → Run workflow** on a trusted ref with the signing configuration in place. A manual run submits the app to Apple and uploads a workflow artifact without publishing a release or updating Homebrew. Confirm the build ran, download the artifact in a browser, and extract the tarball on an Apple Silicon Mac. Leave quarantine intact. Check that Finder opens Architect, that a terminal starts, and that an MCP client can connect to the bundled helper.
+
+Pull request tests run the release preflight with simulated push and manual events. They check the workflow's permission declarations, credential checks and publication conditions. Stand-ins for Apple's tools exercise signing order, cleanup and rejection paths. The app alone receives the privacy entitlements. The MCP helper relays requests over standard I/O and the local control socket.
+
+GitHub evaluates the workflow expressions and grants token permissions at runtime. A signed manual run checks integration with Apple and Gatekeeper. Publication and the formula update run only on a version tag push.

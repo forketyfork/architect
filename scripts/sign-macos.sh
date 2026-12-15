@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+app="${1:?Usage: sign-macos.sh <path-to-App.app>}"
+: "${APPLE_CERTIFICATE_P12:?APPLE_CERTIFICATE_P12 is required}"
+: "${APPLE_CERTIFICATE_PASSWORD:?APPLE_CERTIFICATE_PASSWORD is required}"
+if [[ ${APPLE_SIGNING_IDENTITY:-} != "Developer ID Application: "?* ]]; then
+    echo "APPLE_SIGNING_IDENTITY must name a Developer ID Application certificate." >&2
+    exit 1
+fi
+
+# The security CLI can print certificate metadata, including the signing identity.
+keychain_command() {
+    if ! security "$@" >/dev/null 2>&1; then
+        echo "security $1 failed." >&2
+        return 1
+    fi
+}
+
+umask 077
+work_dir="$(mktemp -d)"
+keychain="$work_dir/signing.keychain-db"
+cleanup() {
+    local status=$?
+    if [[ -f "$keychain" ]]; then
+        keychain_command delete-keychain "$keychain" || status=1
+    fi
+    rm -rf "$work_dir"
+    exit "$status"
+}
+trap cleanup EXIT
+
+password="$(openssl rand -hex 32)"
+printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$work_dir/certificate.p12"
+unset APPLE_CERTIFICATE_P12
+keychain_command create-keychain -p "$password" "$keychain"
+keychain_command unlock-keychain -p "$password" "$keychain"
+keychain_command import "$work_dir/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+unset APPLE_CERTIFICATE_PASSWORD
+rm "$work_dir/certificate.p12"
+keychain_command set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+unset password
+
+sign() {
+    local target="$1"
+    shift
+    if ! codesign --force --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" \
+        --options runtime --timestamp "$@" "$target" >/dev/null 2>&1; then
+        echo "Failed to sign $target. Check the certificate, private key and timestamp service." >&2
+        exit 1
+    fi
+}
+
+entitlements="$(dirname "$0")/../macos/Architect.entitlements"
+shopt -s nullglob
+for lib in "$app"/Contents/MacOS/lib/*.dylib; do
+    sign "$lib"
+done
+sign "$app/Contents/MacOS/architect-mcp"
+# Signing the enclosing app also signs its main executable.
+sign "$app" --entitlements "$entitlements"
+if ! codesign --verify --deep --strict "$app" >/dev/null 2>&1; then
+    echo "Signature verification failed for $app." >&2
+    exit 1
+fi
