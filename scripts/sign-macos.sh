@@ -41,8 +41,27 @@ rm "$work_dir/certificate.p12"
 keychain_command set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
 unset password
 
-count_identities() {
-    security find-identity -v -p codesigning "$keychain" 2>/dev/null | grep -c '^ *[0-9]*)' || true
+# Describes how the configured identity relates to each identity in the keychain without printing names.
+describe_identities() {
+    local line name count=0 trimmed
+    trimmed="$(printf '%s' "$APPLE_SIGNING_IDENTITY" | tr -d '[:space:]')"
+    while IFS= read -r line; do
+        [[ $line =~ ^[[:space:]]*[0-9]+\)[[:space:]]+[0-9A-F]+[[:space:]]+\"(.*)\" ]] || continue
+        name="${BASH_REMATCH[1]}"
+        count=$((count + 1))
+        local relation=different
+        if [[ $name == "$APPLE_SIGNING_IDENTITY" ]]; then
+            relation=identical
+        elif [[ "$(printf '%s' "$name" | tr -d '[:space:]')" == "$trimmed" ]]; then
+            relation="identical-except-whitespace"
+        elif [[ $name == *"$APPLE_SIGNING_IDENTITY"* ]]; then
+            relation="configured-is-part-of-keychain-name"
+        elif [[ $APPLE_SIGNING_IDENTITY == *"$name"* ]]; then
+            relation="keychain-name-is-part-of-configured"
+        fi
+        echo "Keychain identity $count: kind '${name%%:*}', ${#name} characters; configured identity has ${#APPLE_SIGNING_IDENTITY} characters; relation: $relation" >&2
+    done < <(security find-identity -v -p codesigning "$keychain" 2>/dev/null)
+    echo "Valid code-signing identities in the temporary keychain: $count" >&2
 }
 
 # codesign output can name the signing identity, so it is printed only with the identity redacted.
@@ -54,7 +73,7 @@ sign() {
         --options runtime --timestamp "$@" "$target" 2>&1)"; then
         echo "Failed to sign $target. Check the certificate, private key and timestamp service." >&2
         echo "codesign: ${output//"$APPLE_SIGNING_IDENTITY"/<signing identity>}" >&2
-        echo "Valid code-signing identities in the temporary keychain: $(count_identities)" >&2
+        describe_identities
         exit 1
     fi
 }

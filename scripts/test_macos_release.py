@@ -98,6 +98,7 @@ case "$1" in
     create-keychain) touch "$4" ;;
     import) test "$(cat "$2")" = fixture ;;
     delete-keychain) rm "$2" ;;
+    find-identity) echo '  1) 0123ABCD "Developer ID Application: fixture"' ;;
 esac
 echo "fixture" >&2
 test "$1" != "${FAIL_AT:-}"
@@ -170,7 +171,9 @@ test "$2" != "${FAIL_AT:-}"
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no usable identity: <signing identity>", result.stderr)
-        self.assertIn("Valid code-signing identities", result.stderr)
+        self.assertIn("kind 'Developer ID Application'", result.stderr)
+        self.assertIn("relation: identical", result.stderr)
+        self.assertIn("Valid code-signing identities in the temporary keychain: 1", result.stderr)
         self.assertNotIn("fixture", result.stdout + result.stderr)
 
     def test_no_ad_hoc_release(self):

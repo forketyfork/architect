@@ -159,7 +159,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The Release workflow bundles the app, then signs its libraries, MCP helper and app with Developer ID, the hardened runtime and secure timestamps. [Signing](../scripts/sign-macos.sh) uses a temporary keychain with a fresh password. When `codesign` fails, the script prints its message with the signing identity redacted and the number of identities the temporary keychain holds. The keychain is deleted before [notarization](../scripts/notarize-macos.sh). The workflow requires Apple's `Accepted` result, staples the ticket, checks Gatekeeper and verifies the signature and ticket again after extracting the archive.
+The Release workflow bundles the app, then signs its libraries, MCP helper and app with Developer ID, the hardened runtime and secure timestamps. [Signing](../scripts/sign-macos.sh) uses a temporary keychain with a fresh password. When `codesign` fails, the script prints its message with the signing identity redacted, and for each identity in the temporary keychain its kind and whether it matches the configured identity, without printing names. The keychain is deleted before [notarization](../scripts/notarize-macos.sh). The workflow requires Apple's `Accepted` result, staples the ticket, checks Gatekeeper and verifies the signature and ticket again after extracting the archive.
 
 Only a `v*` tag push publishes a release and starts the formula update. A tag push with missing credentials fails before building. Manual runs with missing credentials warn and skip the build. Forks skip the release workflow jobs. For local testing, `scripts/bundle-macos.sh` uses ad-hoc signing by default.
 
