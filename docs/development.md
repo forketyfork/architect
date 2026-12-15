@@ -31,8 +31,6 @@ This document covers local setup, build/test commands, and release steps.
 
    Keep the workaround until a macOS host confirms that Zig handles the arm64e-only SDK stubs correctly. If the active `MacOSX.sdk/usr/lib/libSystem.tbd` advertises `arm64-macos` again, or the legacy 15.4 SDK is unavailable, the shell hook becomes a no-op. Newer SDK framework stubs may re-export `/usr/lib/libobjc.A.dylib`; the build links `objc` explicitly so Zig can resolve that dependency from the selected SDK.
 
-   The Homebrew formula sources the same helper while building from source, so Homebrew installs receive the SDK selection even though they do not run inside the Nix development shell.
-
 3. Verify the environment:
    ```bash
    zig version  # Should show 0.17.1 (the version zwanzig v0.18.0 accepts)
@@ -80,8 +78,7 @@ SDL3 and the platform C APIs are translated at build time with Zig's built-in
 `addTranslateC` steps using the small header shims under `src/c/`. When SDL is
 provided outside the compiler's default search paths, `SDL3_INCLUDE_PATH` and
 `SDL3_TTF_INCLUDE_PATH` supply the include paths to both translation and
-compilation. The Homebrew formula sets these variables from the installed SDL
-formula prefixes before starting the build. On macOS, framework headers use
+compilation. On macOS, framework headers use
 the SDK path discovered from `SDKROOT`, `DEVELOPER_DIR`, or `xcrun`, in that
 order. The macOS cwd query uses a narrow declaration in `src/c/libproc.h` and
 the compiled `src/c/libproc.c` wrapper rather than translating Apple's full
@@ -161,11 +158,13 @@ git push origin v0.1.0
 
 The Release workflow bundles the app, then signs its libraries, MCP helper and app with Developer ID, the hardened runtime and secure timestamps. [Signing](../scripts/sign-macos.sh) uses a temporary keychain with a fresh password. When `codesign` fails, the script prints its message with the signing identity redacted, and for each identity in the temporary keychain its kind and whether it matches the configured identity, without printing names. The keychain joins the user's keychain search list while signing so `codesign` can resolve the identity by name. The keychain is deleted before [notarization](../scripts/notarize-macos.sh). The workflow requires Apple's `Accepted` result, staples the ticket, checks Gatekeeper and verifies the signature and ticket again after extracting the archive.
 
-Only a `v*` tag push publishes a release and starts the formula update. A tag push with missing credentials fails before building. Manual runs with missing credentials warn and skip the build. Forks skip the release workflow jobs. For local testing, `scripts/bundle-macos.sh` uses ad-hoc signing by default.
+Only a `v*` tag push publishes a release and starts the Homebrew cask update. A tag push with missing credentials fails before building. Manual runs with missing credentials warn and skip the build. Forks skip the release workflow jobs. For local testing, `scripts/bundle-macos.sh` uses ad-hoc signing by default.
 
 Pull request CI (`.github/workflows/build.yml`) builds, tests, and lints on Linux and Apple Silicon, so a problem that only affects the macOS release target shows up before the tag. Intel Macs are not supported, so neither workflow has an Intel runner.
 
-After the binaries are built, the `update-formula` job downloads the tag's source tarball and runs `scripts/update_formula.py`, then opens a PR that updates `Formula/architect.rb`. The script sets the formula's `url` and `sha256` from the tarball and reads the Zig version the tag pins as `minimum_zig_version` in its own `build.zig.zon`. It sets the formula's Zig build dependency to plain `zig` when homebrew-core's `zig` is that minor release (same major.minor, patch at least the pin), and to `zig@X.Y` when that versioned formula is. When neither formula provides the pinned Zig, the script fails and the job fails with it; nothing falls back to a default, and the formula is left unchanged. Bumping Zig therefore needs no manual formula edit, but a release cannot update the formula until Homebrew ships the pinned Zig. `scripts/test_update_formula.py` covers the mapping and the formula edit on a fixture formula and runs as part of `just test`.
+Homebrew installs the release asset through the cask `Casks/architect.rb`, so users get the signed and notarized bytes instead of a source build. After the release is published, the `update-cask` job downloads the published `architect-macos-arm64.tar.gz` and runs `scripts/update_cask.py`, then opens a PR that sets the cask's `version` and `sha256`. The script refuses to edit the cask unless the downloaded asset has the checksum the `build-macos` job computed for the archive it signed, notarized and verified, so a cask can only name those bytes. Merge that PR to ship the release through Homebrew. `scripts/test_update_cask.py` covers the edit and the checksum gate and runs as part of `just test`.
+
+`tap_migrations.json` moves the former `architect` formula of this tap to the cask of the same name: `brew update` unlinks an installed formula and installs the cask. Keep the file as long as users of the formula may exist.
 
 Each release includes `architect-macos-arm64.tar.gz` (Apple Silicon). The archive contains `Architect.app` with both `Contents/MacOS/architect` and the stdio MCP helper `Contents/MacOS/architect-mcp`.
 
@@ -194,4 +193,4 @@ Run **Actions → Release → Run workflow** on a trusted ref with the signing c
 
 Pull request tests run the release preflight with simulated push and manual events. They check the workflow's permission declarations, credential checks and publication conditions. Stand-ins for Apple's tools exercise signing order, cleanup and rejection paths. The app alone receives the privacy entitlements. The MCP helper relays requests over standard I/O and the local control socket.
 
-GitHub evaluates the workflow expressions and grants token permissions at runtime. A signed manual run checks integration with Apple and Gatekeeper. Publication and the formula update run only on a version tag push.
+GitHub evaluates the workflow expressions and grants token permissions at runtime. A signed manual run checks integration with Apple and Gatekeeper. Publication and the cask update run only on a version tag push.
