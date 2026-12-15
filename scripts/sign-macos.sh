@@ -41,12 +41,20 @@ rm "$work_dir/certificate.p12"
 keychain_command set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
 unset password
 
+count_identities() {
+    security find-identity -v -p codesigning "$keychain" 2>/dev/null | grep -c '^ *[0-9]*)' || true
+}
+
+# codesign output can name the signing identity, so it is printed only with the identity redacted.
 sign() {
     local target="$1"
     shift
-    if ! codesign --force --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" \
-        --options runtime --timestamp "$@" "$target" >/dev/null 2>&1; then
+    local output
+    if ! output="$(codesign --force --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" \
+        --options runtime --timestamp "$@" "$target" 2>&1)"; then
         echo "Failed to sign $target. Check the certificate, private key and timestamp service." >&2
+        echo "codesign: ${output//"$APPLE_SIGNING_IDENTITY"/<signing identity>}" >&2
+        echo "Valid code-signing identities in the temporary keychain: $(count_identities)" >&2
         exit 1
     fi
 }
