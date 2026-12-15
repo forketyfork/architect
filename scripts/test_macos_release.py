@@ -115,8 +115,11 @@ else
     fi
     basename "${!#}" >> "$TRACE"
 fi
+if [[ ${FAIL_AT:-} == codesign ]]; then
+    echo "no usable identity: Developer ID Application: fixture" >&2
+    exit 1
+fi
 echo "fixture" >&2
-test "${FAIL_AT:-}" != codesign
 """)
         self.tool("ditto", 'touch "${!#}"')
         self.tool("xcrun", """
@@ -158,6 +161,17 @@ test "$2" != "${FAIL_AT:-}"
             with self.subTest(failure=failure):
                 calls = self.invoke("sign-macos.sh", success=False, FAIL_AT=failure)
                 self.assertEqual(calls[-1], "delete-keychain")
+
+    def test_codesign_failure_is_diagnosable_without_the_identity(self):
+        self.trace.write_text("")
+        result = subprocess.run(
+            ["bash", SCRIPTS / "sign-macos.sh", self.app],
+            env={**self.env, "FAIL_AT": "codesign"}, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no usable identity: <signing identity>", result.stderr)
+        self.assertIn("Valid code-signing identities", result.stderr)
+        self.assertNotIn("fixture", result.stdout + result.stderr)
 
     def test_no_ad_hoc_release(self):
         for identity in ("", "-"):
