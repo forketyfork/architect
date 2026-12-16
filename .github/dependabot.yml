@@ -10,3 +10,6 @@ updates:
       all-actions:
         patterns:
           - "*"
+    commit-message:
+      prefix: "build"
+      include: "scope"
