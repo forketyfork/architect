@@ -364,26 +364,26 @@ pub const RecentFoldersOverlayComponent = struct {
         self.first_frame.markDrawn();
         if (!self.pillVisible(ui_host)) return;
 
+        const cache = if (self.overlay.state == .Closed) null else self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme) catch |err| blk: {
+            log.warn("failed to prepare Recent Folders: {}", .{err});
+            self.closeOverlayImmediately();
+            assets.pending_toast = "Could not open Recent Folders. See the Architect log.";
+            break :blk null;
+        };
         const rect = self.overlay.rect(ui_host.now_ms, ui_host.window_w, ui_host.window_h, ui_host.ui_scale);
         self.overlay.renderSurface(renderer, rect, ui_host.theme, ui_host.ui_scale);
 
-        if (self.overlay.state != .Closed) {
-            _ = self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme);
-        }
-
-        if (self.overlay.state == .Closed) {
+        if (cache) |ready| {
+            const content = self.overlay.contentRect(rect, ui_host.ui_scale);
+            const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
+            defer if (clip) |saved| saved.restore();
+            self.renderOverlay(ready, renderer, ui_host, content, ui_host.ui_scale, assets, ui_host.theme);
+        } else {
             self.badge.render(self.allocator, renderer, rect, ui_host.ui_scale, assets, ui_host.theme);
-            return;
         }
-        const content = self.overlay.contentRect(rect, ui_host.ui_scale);
-        const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
-        defer if (clip) |saved| saved.restore();
-        self.renderOverlay(renderer, ui_host, content, ui_host.ui_scale, assets, ui_host.theme);
     }
 
-    fn renderOverlay(self: *RecentFoldersOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) void {
-        const cache = self.ensureCache(renderer, ui_scale, assets, theme) orelse return;
-
+    fn renderOverlay(self: *RecentFoldersOverlayComponent, cache: *const Cache, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) void {
         const scaled_margin: c_int = dpi.scale(button_margin, ui_scale);
         const scaled_line_height: c_int = dpi.scale(line_height, ui_scale);
         var y_offset: c_int = rect.y + scaled_margin;
@@ -550,8 +550,8 @@ pub const RecentFoldersOverlayComponent = struct {
         return idx;
     }
 
-    fn ensureCache(self: *RecentFoldersOverlayComponent, renderer: *c.SDL_Renderer, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) ?*Cache {
-        const cache_store = assets.font_cache orelse return null;
+    fn ensureCache(self: *RecentFoldersOverlayComponent, renderer: *c.SDL_Renderer, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) !*Cache {
+        const cache_store = assets.font_cache orelse return error.FontUnavailable;
         const title_font_size: c_int = dpi.scale(20, ui_scale);
         const entry_font_size: c_int = dpi.scale(16, ui_scale);
         const fg = theme.foreground;
@@ -572,34 +572,24 @@ pub const RecentFoldersOverlayComponent = struct {
             self.destroyCache();
         }
 
-        const cache = self.allocator.create(Cache) catch return null;
+        const cache = try self.allocator.create(Cache);
         errdefer self.allocator.destroy(cache);
 
-        const title_fonts = cache_store.get(title_font_size) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const title_fonts = try cache_store.get(title_font_size);
 
-        const entry_fonts = cache_store.get(entry_font_size) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const entry_fonts = try cache_store.get(entry_font_size);
 
         const title_color = c.SDL_Color{ .r = fg.r, .g = fg.g, .b = fg.b, .a = 255 };
-        const title_tex = self.makeTextTexture(renderer, .{ .text = title_fonts.regular }, title, title_color) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const title_tex = try self.makeTextTexture(renderer, .{ .text = title_fonts.regular }, title, title_color);
+        errdefer c.SDL_DestroyTexture(title_tex.tex);
 
         const key_color = c.SDL_Color{ .r = 97, .g = 175, .b = 239, .a = 255 };
         const entry_color = c.SDL_Color{ .r = 171, .g = 178, .b = 191, .a = 255 };
 
-        const entries = self.allocator.alloc(EntryTex, entry_count) catch {
-            c.SDL_DestroyTexture(title_tex.tex);
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const entries = try self.allocator.alloc(EntryTex, entry_count);
         errdefer self.allocator.free(entries);
+        var initialized: usize = 0;
+        errdefer destroyEntryTextures(self.allocator, entries[0..initialized]);
 
         const padding = dpi.scale(20, ui_scale);
         const overlay_width = dpi.scale(button_size_large, ui_scale);
@@ -613,13 +603,8 @@ pub const RecentFoldersOverlayComponent = struct {
                 log.warn("failed to format hotkey: {}", .{err});
                 break :blk key_buf[0..0];
             };
-            const key_tex = self.makeTextTexture(renderer, .{ .text = entry_fonts.regular }, key_slice, key_color) catch {
-                destroyEntryTextures(self.allocator, entries[0..idx]);
-                self.allocator.free(entries);
-                c.SDL_DestroyTexture(title_tex.tex);
-                self.allocator.destroy(cache);
-                return null;
-            };
+            const key_tex = try self.makeTextTexture(renderer, .{ .text = entry_fonts.regular }, key_slice, key_color);
+            errdefer c.SDL_DestroyTexture(key_tex.tex);
 
             const path_slice = self.all_folders.items[source_idx].display;
             const max_path_width = overlay_width - (2 * padding) - key_tex.w - hotkey_spacing;
@@ -629,24 +614,11 @@ pub const RecentFoldersOverlayComponent = struct {
                 log.warn("failed to truncate path: {}", .{err});
                 break :blk path_slice;
             };
-            const path_tex = self.makeTextTexture(renderer, .{ .text = entry_fonts.regular, .emoji = entry_fonts.emoji }, truncated_path, entry_color) catch {
-                c.SDL_DestroyTexture(key_tex.tex);
-                destroyEntryTextures(self.allocator, entries[0..idx]);
-                self.allocator.free(entries);
-                c.SDL_DestroyTexture(title_tex.tex);
-                self.allocator.destroy(cache);
-                return null;
-            };
-            const stored_text = self.allocator.dupe(u8, truncated_path) catch {
-                c.SDL_DestroyTexture(path_tex.tex);
-                c.SDL_DestroyTexture(key_tex.tex);
-                destroyEntryTextures(self.allocator, entries[0..idx]);
-                self.allocator.free(entries);
-                c.SDL_DestroyTexture(title_tex.tex);
-                self.allocator.destroy(cache);
-                return null;
-            };
+            const path_tex = try self.makeTextTexture(renderer, .{ .text = entry_fonts.regular, .emoji = entry_fonts.emoji }, truncated_path, entry_color);
+            errdefer c.SDL_DestroyTexture(path_tex.tex);
+            const stored_text = try self.allocator.dupe(u8, truncated_path);
             entries[idx] = .{ .hotkey = key_tex, .path = path_tex, .displayed_text = stored_text };
+            initialized += 1;
         }
 
         cache.* = .{
