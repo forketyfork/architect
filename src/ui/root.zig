@@ -80,6 +80,10 @@ pub const UiRoot = struct {
                 render_fn(comp.ptr, host, renderer, &self.assets);
             }
         }
+        if (self.assets.pending_toast) |message| {
+            self.assets.pending_toast = null;
+            self.showToast(message, host.now_ms);
+        }
     }
 
     pub fn popAction(self: *UiRoot) ?types.UiAction {

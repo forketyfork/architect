@@ -374,40 +374,42 @@ pub const WorktreeOverlayComponent = struct {
     fn render(self_ptr: *anyopaque, ui_host: *const types.UiHost, renderer: *c.SDL_Renderer, assets: *types.UiAssets) void {
         const self: *WorktreeOverlayComponent = @ptrCast(@alignCast(self_ptr));
         self.first_frame.markDrawn();
-        if (!self.pillVisible(ui_host) and !self.creating and !self.confirming_removal) return;
+        const pill_visible = self.pillVisible(ui_host);
+        const modal = self.creating or self.confirming_removal;
+        if (!pill_visible and !modal) return;
 
-        if (self.creating) {
-            _ = self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme);
-            self.renderCreateModal(renderer, ui_host, assets, ui_host.theme);
-            return;
+        const cache = if (!modal and self.overlay.state == .Closed) null else self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme) catch |err| blk: {
+            log.warn("failed to prepare worktree controls: {}", .{err});
+            self.closeOverlayImmediately();
+            assets.pending_toast = "Could not open Worktrees. See the Architect log.";
+            break :blk null;
+        };
+        if (cache != null) {
+            if (self.creating) {
+                self.renderCreateModal(renderer, ui_host, assets, ui_host.theme);
+                return;
+            }
+            if (self.confirming_removal) {
+                self.renderRemoveModal(renderer, ui_host, assets, ui_host.theme);
+                return;
+            }
         }
 
-        if (self.confirming_removal) {
-            _ = self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme);
-            self.renderRemoveModal(renderer, ui_host, assets, ui_host.theme);
-            return;
-        }
-
+        if (!pill_visible) return;
         const rect = self.overlay.rect(ui_host.now_ms, ui_host.window_w, ui_host.window_h, ui_host.ui_scale);
         self.overlay.renderSurface(renderer, rect, ui_host.theme, ui_host.ui_scale);
 
-        if (self.overlay.state != .Closed) {
-            _ = self.ensureCache(renderer, ui_host.ui_scale, assets, ui_host.theme);
-        }
-
-        if (self.overlay.state == .Closed) {
+        if (cache) |ready| {
+            const content = self.overlay.contentRect(rect, ui_host.ui_scale);
+            const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
+            defer if (clip) |saved| saved.restore();
+            self.renderOverlay(ready, renderer, ui_host, content, ui_host.ui_scale, ui_host.theme);
+        } else {
             self.badge.render(self.allocator, renderer, rect, ui_host.ui_scale, assets, ui_host.theme);
-            return;
         }
-        const content = self.overlay.contentRect(rect, ui_host.ui_scale);
-        const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
-        defer if (clip) |saved| saved.restore();
-        self.renderOverlay(renderer, ui_host, content, ui_host.ui_scale, assets, ui_host.theme);
     }
 
-    fn renderOverlay(self: *WorktreeOverlayComponent, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) void {
-        const cache = self.ensureCache(renderer, ui_scale, assets, theme) orelse return;
-
+    fn renderOverlay(self: *WorktreeOverlayComponent, cache: *const Cache, renderer: *c.SDL_Renderer, host: *const types.UiHost, rect: geom.Rect, ui_scale: f32, theme: *const colors.Theme) void {
         const scaled_margin: c_int = dpi.scale(button_margin, ui_scale);
         const scaled_line_height: c_int = dpi.scale(line_height, ui_scale);
         const trailing_gutter: c_int = dpi.scale(32, ui_scale);
@@ -473,11 +475,6 @@ pub const WorktreeOverlayComponent = struct {
             }
 
             y_offset += scaled_line_height;
-        }
-
-        if (self.creating) {
-            self.renderCreateModal(renderer, host, assets, host.theme);
-            return;
         }
     }
 
@@ -608,8 +605,8 @@ pub const WorktreeOverlayComponent = struct {
         return self.allocator.dupe(u8, abs);
     }
 
-    fn ensureCache(self: *WorktreeOverlayComponent, renderer: *c.SDL_Renderer, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) ?*Cache {
-        const cache_store = assets.font_cache orelse return null;
+    fn ensureCache(self: *WorktreeOverlayComponent, renderer: *c.SDL_Renderer, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) !*Cache {
+        const cache_store = assets.font_cache orelse return error.FontUnavailable;
         const title_font_size: c_int = dpi.scale(20, ui_scale);
         const entry_font_size: c_int = dpi.scale(16, ui_scale);
         const fg = theme.foreground;
@@ -622,34 +619,24 @@ pub const WorktreeOverlayComponent = struct {
             self.destroyCache();
         }
 
-        const cache = self.allocator.create(Cache) catch return null;
+        const cache = try self.allocator.create(Cache);
         errdefer self.allocator.destroy(cache);
 
-        const title_fonts = cache_store.get(title_font_size) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const title_fonts = try cache_store.get(title_font_size);
 
-        const entry_fonts = cache_store.get(entry_font_size) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const entry_fonts = try cache_store.get(entry_font_size);
 
         const title_color = c.SDL_Color{ .r = fg.r, .g = fg.g, .b = fg.b, .a = 255 };
-        const title_tex = makeTextTexture(renderer, title_fonts.regular, title, title_color) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const title_tex = try makeTextTexture(renderer, title_fonts.regular, title, title_color);
+        errdefer c.SDL_DestroyTexture(title_tex.tex);
 
         const key_color = c.SDL_Color{ .r = 97, .g = 175, .b = 239, .a = 255 };
         const entry_color = c.SDL_Color{ .r = 171, .g = 178, .b = 191, .a = 255 };
 
-        const entries = self.allocator.alloc(EntryTex, entry_count) catch {
-            c.SDL_DestroyTexture(title_tex.tex);
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const entries = try self.allocator.alloc(EntryTex, entry_count);
         errdefer self.allocator.free(entries);
+        var initialized: usize = 0;
+        errdefer destroyEntryTextures(entries[0..initialized]);
 
         const padding = dpi.scale(20, ui_scale);
         const overlay_width = dpi.scale(button_size_large, ui_scale);
@@ -663,13 +650,8 @@ pub const WorktreeOverlayComponent = struct {
                 log.warn("failed to format hotkey: {}", .{err});
                 break :blk key_buf[0..0];
             };
-            const key_tex = makeTextTexture(renderer, entry_fonts.regular, key_slice, key_color) catch {
-                destroyEntryTextures(entries[0..idx]);
-                self.allocator.free(entries);
-                c.SDL_DestroyTexture(title_tex.tex);
-                self.allocator.destroy(cache);
-                return null;
-            };
+            const key_tex = try makeTextTexture(renderer, entry_fonts.regular, key_slice, key_color);
+            errdefer c.SDL_DestroyTexture(key_tex.tex);
 
             const path_slice = if (idx == 0) new_worktree_label else self.worktrees.items[idx - 1].display;
             const max_path_width = overlay_width - (2 * padding) - key_tex.w - hotkey_spacing - trailing_gutter;
@@ -679,15 +661,9 @@ pub const WorktreeOverlayComponent = struct {
                 log.warn("failed to truncate path: {}", .{err});
                 break :blk path_slice;
             };
-            const path_tex = makeTextTexture(renderer, entry_fonts.regular, truncated_path, entry_color) catch {
-                c.SDL_DestroyTexture(key_tex.tex);
-                destroyEntryTextures(entries[0..idx]);
-                self.allocator.free(entries);
-                c.SDL_DestroyTexture(title_tex.tex);
-                self.allocator.destroy(cache);
-                return null;
-            };
+            const path_tex = try makeTextTexture(renderer, entry_fonts.regular, truncated_path, entry_color);
             entries[idx] = .{ .hotkey = key_tex, .path = path_tex };
+            initialized += 1;
         }
 
         cache.* = .{

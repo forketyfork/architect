@@ -179,7 +179,8 @@ Common settings include font family, theme colors, grid font scale, and logging 
 ## Troubleshooting
 
 * **App won't open (Gatekeeper)**: check the extracted app with `spctl --assess --type execute --verbose Architect.app`. If macOS rejects it, download the latest archive from [GitHub Releases](https://github.com/forketyfork/architect/releases) and report any repeat failure.
-* **Font not found**: ensure the font is installed and set `font.family` in `config.toml`. The app falls back to `SFNSMono` on macOS.
+* **Font not found**: ensure the font is installed and set `font.family` in `config.toml`. The app falls back to `SFNSMono` on macOS. Architect keeps using the font it opened during startup even if a system update replaces the installed file. Restart Architect to pick up the replacement.
+* **A shortcut panel could not open**: Architect shows a notification if it can't prepare the panel. Check the Architect log for details.
 * **Missing symbol glyphs**: fallbacks try the bundled Symbols Nerd Font, then `Arial Unicode MS`, then `STIXTwoMath` (if available) before emoji.
 * **Emoji alignment**: single-codepoint emoji are centered using glyph metrics; if they appear off, try a different primary font or font size.
 * **Pull request list says to install `gh`**: Architect checks the inherited `PATH` and the standard Homebrew locations `/opt/homebrew/bin/gh` and `/usr/local/bin/gh`. If `gh` is installed elsewhere, make its executable path available to the app or use a standard Homebrew installation.

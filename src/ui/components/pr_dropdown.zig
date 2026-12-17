@@ -358,33 +358,26 @@ pub const PRDropdownComponent = struct {
         self.first_frame.markDrawn();
         if (!self.pillVisible(ui_host)) return;
 
+        const state = self.renderState();
+        const cache = if (self.overlay.state == .Closed) null else view.ensureCache(state, &self.cache, renderer, ui_host.ui_scale, assets, ui_host.theme) catch |err| blk: {
+            log.warn("failed to prepare Pull Requests: {}", .{err});
+            self.closeOverlayImmediately();
+            assets.pending_toast = "Could not open Pull Requests. See the Architect log.";
+            break :blk null;
+        };
+        if (cache) |ready| self.overlay.setContentHeight(ready.content_height);
         const rect = self.overlay.rect(ui_host.now_ms, ui_host.window_w, ui_host.window_h, ui_host.ui_scale);
         self.overlay.renderSurface(renderer, rect, ui_host.theme, ui_host.ui_scale);
 
-        if (self.overlay.state != .Closed) {
-            if (view.ensureCache(self.renderState(), &self.cache, renderer, ui_host.ui_scale, assets, ui_host.theme)) |cache| {
-                self.overlay.setContentHeight(cache.content_height);
-            }
-        }
-
-        if (self.overlay.state == .Closed) {
+        if (cache) |ready| {
+            const content = self.overlay.contentRect(rect, ui_host.ui_scale);
+            const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
+            defer if (clip) |saved| saved.restore();
+            view.renderOverlay(renderer, ui_host, content, ui_host.ui_scale, assets, ui_host.theme, ready, state);
+        } else {
             self.badge.setNumber(self.current_pr_number);
             self.badge.glyph.render(self.allocator, renderer, rect, ui_host.ui_scale, assets, ui_host.theme);
-            return;
         }
-        const content = self.overlay.contentRect(rect, ui_host.ui_scale);
-        const clip = self.overlay.clipContent(renderer, rect, ui_host.ui_scale);
-        defer if (clip) |saved| saved.restore();
-        if (self.cache) |cache| view.renderOverlay(
-            renderer,
-            ui_host,
-            content,
-            ui_host.ui_scale,
-            assets,
-            ui_host.theme,
-            cache,
-            self.renderState(),
-        );
     }
 
     fn entryIndexAtPoint(self: *PRDropdownComponent, host: *const types.UiHost, y: c_int) ?usize {

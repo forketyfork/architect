@@ -134,6 +134,8 @@ pub const CheckoutPullRequestAction = struct {
 pub const UiAssets = struct {
     ui_font: ?*font_mod.Font = null,
     font_cache: ?*font_cache.FontCache = null,
+    /// Static message for UiRoot to show after this render pass.
+    pending_toast: ?[]const u8 = null,
 };
 
 pub const UiActionQueue = struct {

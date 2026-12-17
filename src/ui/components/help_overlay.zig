@@ -10,6 +10,8 @@ const FirstFrameGuard = @import("../first_frame_guard.zig").FirstFrameGuard;
 const ExpandingOverlay = @import("expanding_overlay.zig").ExpandingOverlay;
 const GlyphBadge = @import("glyph_badge.zig").GlyphBadge;
 
+const log = std.log.scoped(.help_overlay);
+
 const Shortcut = struct { key: []const u8, desc: []const u8 };
 const shortcuts = [_]Shortcut{
     .{ .key = "Click terminal", .desc = "Expand to full screen" },
@@ -143,25 +145,27 @@ pub const HelpOverlayComponent = struct {
     fn render(self_ptr: *anyopaque, host: *const types.UiHost, renderer: *c.SDL_Renderer, assets: *types.UiAssets) void {
         const self: *HelpOverlayComponent = @ptrCast(@alignCast(self_ptr));
         self.first_frame.markDrawn();
+        const cache = if (self.overlay.state == .Closed) null else self.ensureCache(renderer, host.ui_scale, assets, host.theme) catch |err| blk: {
+            log.warn("failed to prepare Keyboard Shortcuts: {}", .{err});
+            self.overlay.closeImmediately();
+            self.first_frame.markTransition();
+            assets.pending_toast = "Could not open Keyboard Shortcuts. See the Architect log.";
+            break :blk null;
+        };
         const rect = self.overlay.rect(host.now_ms, host.window_w, host.window_h, host.ui_scale);
         self.overlay.renderSurface(renderer, rect, host.theme, host.ui_scale);
 
-        if (self.overlay.state != .Closed) {
-            _ = self.ensureCache(renderer, host.ui_scale, assets, host.theme);
-        }
-
-        if (self.overlay.state == .Closed) {
+        if (cache) |ready| {
+            const content = self.overlay.contentRect(rect, host.ui_scale);
+            const clip = self.overlay.clipContent(renderer, rect, host.ui_scale);
+            defer if (clip) |saved| saved.restore();
+            renderHelpOverlay(ready, renderer, content, host.ui_scale, host.theme);
+        } else {
             self.badge.render(self.allocator, renderer, rect, host.ui_scale, assets, host.theme);
-            return;
         }
-        const content = self.overlay.contentRect(rect, host.ui_scale);
-        const clip = self.overlay.clipContent(renderer, rect, host.ui_scale);
-        defer if (clip) |saved| saved.restore();
-        self.renderHelpOverlay(renderer, content, host.ui_scale, assets, host.theme);
     }
 
-    fn renderHelpOverlay(self: *HelpOverlayComponent, renderer: *c.SDL_Renderer, rect: geom.Rect, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) void {
-        const cache = self.ensureCache(renderer, ui_scale, assets, theme) orelse return;
+    fn renderHelpOverlay(cache: *const Cache, renderer: *c.SDL_Renderer, rect: geom.Rect, ui_scale: f32, theme: *const colors.Theme) void {
         const scaled_margin: c_int = dpi.scale(help_button_margin, ui_scale);
         const scaled_line_height: c_int = dpi.scale(line_height, ui_scale);
         var y_offset: c_int = rect.y + scaled_margin;
@@ -235,8 +239,8 @@ pub const HelpOverlayComponent = struct {
         }
     }
 
-    fn ensureCache(self: *HelpOverlayComponent, renderer: *c.SDL_Renderer, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) ?*Cache {
-        const cache_store = assets.font_cache orelse return null;
+    fn ensureCache(self: *HelpOverlayComponent, renderer: *c.SDL_Renderer, ui_scale: f32, assets: *types.UiAssets, theme: *const colors.Theme) !*Cache {
+        const cache_store = assets.font_cache orelse return error.FontUnavailable;
         const title_font_size: c_int = dpi.scale(20, ui_scale);
         const key_font_size: c_int = dpi.scale(16, ui_scale);
         const fg = theme.foreground;
@@ -252,51 +256,32 @@ pub const HelpOverlayComponent = struct {
             self.destroyCache();
         }
 
-        const cache = self.allocator.create(Cache) catch return null;
+        const cache = try self.allocator.create(Cache);
         errdefer self.allocator.destroy(cache);
 
-        const title_fonts = cache_store.get(title_font_size) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
-
-        const key_fonts = cache_store.get(key_font_size) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const title_fonts = try cache_store.get(title_font_size);
+        const key_fonts = try cache_store.get(key_font_size);
 
         const title_text = "Keyboard Shortcuts";
         const title_color = c.SDL_Color{ .r = fg.r, .g = fg.g, .b = fg.b, .a = 255 };
-        const title_tex = makeTextTexture(renderer, title_fonts.regular, title_text, title_color) catch {
-            self.allocator.destroy(cache);
-            return null;
-        };
+        const title_tex = try makeTextTexture(renderer, title_fonts.regular, title_text, title_color);
+        errdefer c.SDL_DestroyTexture(title_tex.tex);
 
         const key_color = c.SDL_Color{ .r = 97, .g = 175, .b = 239, .a = 255 };
         const desc_color = c.SDL_Color{ .r = 171, .g = 178, .b = 191, .a = 255 };
 
         var shortcut_tex: [shortcuts.len]ShortcutTex = undefined;
+        var initialized: usize = 0;
+        errdefer for (shortcut_tex[0..initialized]) |st| {
+            c.SDL_DestroyTexture(st.key.tex);
+            c.SDL_DestroyTexture(st.desc.tex);
+        };
         for (shortcuts, 0..) |shortcut, idx| {
-            const key_tex = makeTextTexture(renderer, key_fonts.regular, shortcut.key, key_color) catch {
-                for (shortcut_tex[0..idx]) |st| {
-                    c.SDL_DestroyTexture(st.key.tex);
-                    c.SDL_DestroyTexture(st.desc.tex);
-                }
-                c.SDL_DestroyTexture(title_tex.tex);
-                self.allocator.destroy(cache);
-                return null;
-            };
-            const desc_tex = makeTextTexture(renderer, key_fonts.regular, shortcut.desc, desc_color) catch {
-                c.SDL_DestroyTexture(key_tex.tex);
-                for (shortcut_tex[0..idx]) |st| {
-                    c.SDL_DestroyTexture(st.key.tex);
-                    c.SDL_DestroyTexture(st.desc.tex);
-                }
-                c.SDL_DestroyTexture(title_tex.tex);
-                self.allocator.destroy(cache);
-                return null;
-            };
+            const key_tex = try makeTextTexture(renderer, key_fonts.regular, shortcut.key, key_color);
+            errdefer c.SDL_DestroyTexture(key_tex.tex);
+            const desc_tex = try makeTextTexture(renderer, key_fonts.regular, shortcut.desc, desc_color);
             shortcut_tex[idx] = .{ .key = key_tex, .desc = desc_tex };
+            initialized += 1;
         }
 
         cache.* = .{
@@ -355,4 +340,30 @@ test "finished collapse demands a frame to draw the collapsed badge" {
 
     component.first_frame.markDrawn();
     try std.testing.expect(!HelpOverlayComponent.wantsFrame(&component, &host));
+}
+
+test "help stays closed when it cannot prepare its content" {
+    var component = HelpOverlayComponent{ .allocator = std.testing.allocator };
+    const surface = c.SDL_CreateSurface(800, 800, c.SDL_PIXELFORMAT_RGBA8888) orelse return error.SurfaceFailed;
+    defer c.SDL_DestroySurface(surface);
+    const renderer = c.SDL_CreateSoftwareRenderer(surface) orelse return error.RendererFailed;
+    defer c.SDL_DestroyRenderer(renderer);
+
+    const theme = colors.Theme.default();
+    var host: types.UiHost = undefined;
+    host.now_ms = 0;
+    host.window_w = 800;
+    host.window_h = 800;
+    host.ui_scale = 1;
+    host.theme = &theme;
+    var assets: types.UiAssets = .{};
+
+    component.overlay.startExpanding(host.now_ms);
+    HelpOverlayComponent.render(&component, &host, renderer, &assets);
+    try std.testing.expectEqual(ExpandingOverlay.State.Closed, component.overlay.state);
+    try std.testing.expect(assets.pending_toast != null);
+
+    assets.pending_toast = null;
+    HelpOverlayComponent.render(&component, &host, renderer, &assets);
+    try std.testing.expect(assets.pending_toast == null);
 }

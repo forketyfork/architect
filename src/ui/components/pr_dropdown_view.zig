@@ -74,8 +74,8 @@ pub fn ensureCache(
     ui_scale: f32,
     assets: *types.UiAssets,
     theme: *const colors.Theme,
-) ?*Cache {
-    const cache_store = assets.font_cache orelse return null;
+) !*Cache {
+    const cache_store = assets.font_cache orelse return error.FontUnavailable;
     const title_font_size: c_int = dpi.scale(20, ui_scale);
     const entry_font_size: c_int = dpi.scale(16, ui_scale);
     const fg = theme.foreground;
@@ -97,34 +97,29 @@ pub fn ensureCache(
         destroyCache(state.allocator, cache_ptr);
     }
 
-    const cache = state.allocator.create(Cache) catch return null;
+    const cache = try state.allocator.create(Cache);
     errdefer state.allocator.destroy(cache);
 
-    const title_fonts = cache_store.get(title_font_size) catch return null;
-    const entry_fonts = cache_store.get(entry_font_size) catch return null;
+    const title_fonts = try cache_store.get(title_font_size);
+    const entry_fonts = try cache_store.get(entry_font_size);
 
     const title_color = c.SDL_Color{ .r = fg.r, .g = fg.g, .b = fg.b, .a = 255 };
-    const title_tex = makeTextTexture(renderer, title_fonts.regular, "Pull Requests", title_color) catch return null;
+    const title_tex = try makeTextTexture(renderer, title_fonts.regular, "Pull Requests", title_color);
+    errdefer c.SDL_DestroyTexture(title_tex.tex);
 
-    var status_line: ?TextTex = null;
-    const status_text = statusLineText(state);
-    if (status_text) |status| {
+    const status_line: ?TextTex = if (statusLineText(state)) |status| blk: {
         const muted = c.SDL_Color{ .r = 171, .g = 178, .b = 191, .a = 255 };
-        status_line = makeTextTexture(renderer, entry_fonts.regular, status, muted) catch |err| blk: {
-            log.warn("failed to render PR status line: {}", .{err});
-            break :blk null;
-        };
-    }
+        break :blk try makeTextTexture(renderer, entry_fonts.regular, status, muted);
+    } else null;
+    errdefer if (status_line) |status| c.SDL_DestroyTexture(status.tex);
 
     const key_color = c.SDL_Color{ .r = 97, .g = 175, .b = 239, .a = 255 };
     const entry_color = c.SDL_Color{ .r = 171, .g = 178, .b = 191, .a = 255 };
 
-    const entries = state.allocator.alloc(EntryTex, entry_count) catch {
-        c.SDL_DestroyTexture(title_tex.tex);
-        if (status_line) |status| c.SDL_DestroyTexture(status.tex);
-        return null;
-    };
+    const entries = try state.allocator.alloc(EntryTex, entry_count);
     errdefer state.allocator.free(entries);
+    var initialized: usize = 0;
+    errdefer destroyEntryTextures(state.allocator, entries[0..initialized]);
 
     const padding = dpi.scale(20, ui_scale);
     const overlay_width = dpi.scale(480, ui_scale);
@@ -140,13 +135,8 @@ pub fn ensureCache(
             log.warn("failed to format hotkey: {}", .{err});
             break :blk key_buf[0..0];
         };
-        const key_tex = makeTextTexture(renderer, entry_fonts.regular, key_slice, key_color) catch {
-            destroyEntryTextures(state.allocator, entries[0..idx]);
-            state.allocator.free(entries);
-            c.SDL_DestroyTexture(title_tex.tex);
-            if (status_line) |status| c.SDL_DestroyTexture(status.tex);
-            return null;
-        };
+        const key_tex = try makeTextTexture(renderer, entry_fonts.regular, key_slice, key_color);
+        errdefer c.SDL_DestroyTexture(key_tex.tex);
 
         var label_buf: [512]u8 = undefined;
         const full_label = std.fmt.bufPrint(&label_buf, "#{d}  {s}", .{ pr.number, pr.title }) catch blk: {
@@ -159,24 +149,11 @@ pub fn ensureCache(
             log.warn("failed to truncate label: {}", .{err});
             break :blk full_label;
         };
-        const label_tex = makeTextTexture(renderer, entry_fonts.regular, display_label, entry_color) catch {
-            c.SDL_DestroyTexture(key_tex.tex);
-            destroyEntryTextures(state.allocator, entries[0..idx]);
-            state.allocator.free(entries);
-            c.SDL_DestroyTexture(title_tex.tex);
-            if (status_line) |status| c.SDL_DestroyTexture(status.tex);
-            return null;
-        };
-        const stored_text = state.allocator.dupe(u8, display_label) catch {
-            c.SDL_DestroyTexture(label_tex.tex);
-            c.SDL_DestroyTexture(key_tex.tex);
-            destroyEntryTextures(state.allocator, entries[0..idx]);
-            state.allocator.free(entries);
-            c.SDL_DestroyTexture(title_tex.tex);
-            if (status_line) |status| c.SDL_DestroyTexture(status.tex);
-            return null;
-        };
+        const label_tex = try makeTextTexture(renderer, entry_fonts.regular, display_label, entry_color);
+        errdefer c.SDL_DestroyTexture(label_tex.tex);
+        const stored_text = try state.allocator.dupe(u8, display_label);
         entries[idx] = .{ .hotkey = key_tex, .label = label_tex, .displayed_text = stored_text };
+        initialized += 1;
     }
 
     const scaled_line_height: c_int = dpi.scale(28, ui_scale);
