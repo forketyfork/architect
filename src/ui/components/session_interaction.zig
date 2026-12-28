@@ -1956,11 +1956,11 @@ test "a link click stays Architect's after focus moves to another session mid-cl
     var session_a: SessionState = undefined;
     const pipe_a = try initTrackingTestSession(allocator, &session_a);
     defer pipe_a.deinit();
-    defer session_a.terminal.?.deinit(allocator);
+    defer if (session_a.terminal) |*terminal| terminal.deinit(allocator);
     var session_b: SessionState = undefined;
     const pipe_b = try initTrackingTestSession(allocator, &session_b);
     defer pipe_b.deinit();
-    defer session_b.terminal.?.deinit(allocator);
+    defer if (session_b.terminal) |*terminal| terminal.deinit(allocator);
 
     var sessions = [_]*SessionState{ &session_a, &session_b };
     var views = [_]SessionViewState{ .{}, .{} };

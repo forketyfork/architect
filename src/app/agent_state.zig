@@ -361,6 +361,7 @@ test "Board.reconcile does not bump sequence numbers when nothing changed" {
     var notifications: usize = 0;
     const Counter = struct {
         fn bump(context: ?*anyopaque) void {
+            // zwanzig-disable-next-line: optional-unwrap
             const count: *usize = @ptrCast(@alignCast(context.?));
             count.* += 1;
         }
