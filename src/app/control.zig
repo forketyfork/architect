@@ -2773,6 +2773,7 @@ const TestServer = struct {
     }
 
     fn signalWake(context: ?*anyopaque) void {
+        // zwanzig-disable-next-line: optional-unwrap
         const pipe: *const wake_pipe.WakePipe = @ptrCast(@alignCast(context.?));
         pipe.signal();
     }

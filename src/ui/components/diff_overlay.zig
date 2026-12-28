@@ -3756,7 +3756,7 @@ test "diff overlay agent dropdown takes keyboard priority over an open comment e
         },
     };
     defer component.agent_dropdown.deinit();
-    defer component.editing.?.input.deinit(std.testing.allocator);
+    defer if (component.editing) |*editing| editing.input.deinit(std.testing.allocator);
     component.agent_dropdown.openMenu();
 
     var host = testUiHost();
@@ -3806,7 +3806,7 @@ test "diff overlay text input while the agent dropdown is open does not leak int
         },
     };
     defer component.agent_dropdown.deinit();
-    defer component.editing.?.input.deinit(std.testing.allocator);
+    defer if (component.editing) |*editing| editing.input.deinit(std.testing.allocator);
     component.agent_dropdown.openMenu();
 
     var host = testUiHost();

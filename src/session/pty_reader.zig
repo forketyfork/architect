@@ -334,6 +334,7 @@ fn bufferHasBytes(buffer: *PtyOutputBuffer) bool {
 }
 
 fn incrementWakeCount(context: ?*anyopaque) void {
+    // zwanzig-disable-next-line: optional-unwrap
     const count: *atomic.Value(usize) = @ptrCast(@alignCast(context.?));
     _ = count.fetchAdd(1, .seq_cst);
 }
