@@ -2627,6 +2627,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, log_dir_override: ?[]const 
     var metrics_storage: metrics_mod.Metrics = metrics_mod.Metrics.init();
     const metrics_ptr: ?*metrics_mod.Metrics = if (config.metrics.enabled) &metrics_storage else null;
     metrics_mod.global = metrics_ptr;
+    defer metrics_mod.global = null;
 
     var font = try initSharedFont(allocator, renderer, &shared_font_cache, layout.scaledFontSize(font_size, ui_scale));
     defer font.deinit();
