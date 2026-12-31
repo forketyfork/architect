@@ -17,8 +17,8 @@
             .hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc",
         },
         .zwanzig = .{
-            .url = "https://github.com/forketyfork/zwanzig/archive/refs/tags/v0.21.0.tar.gz",
-            .hash = "zwanzig-0.21.0-oiXZlgAkIAAFviE98JHwuZA8Qypj0QvwanwYNFkjUywb",
+            .url = "https://github.com/forketyfork/zwanzig/archive/refs/tags/v0.22.0.tar.gz",
+            .hash = "zwanzig-0.22.0-oiXZlsxEJACIezSow4YLCoEcHbOxysTAylx3PC4kkx0G",
         },
     },
     .paths = .{
