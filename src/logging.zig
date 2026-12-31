@@ -112,7 +112,7 @@ fn rotationSuffix(timestamp_secs: i64, output: []u8) ![]const u8 {
     });
 }
 
-fn writeEscapedMessage(writer: *std.Io.Writer, message: []const u8) !void {
+fn writeEscapedMessage(writer: *std.Io.Writer, message: []const u8) std.Io.Writer.Error!void {
     for (message) |ch| {
         switch (ch) {
             '"' => try writer.writeAll("\\\""),
@@ -185,6 +185,46 @@ fn ensureCapacityLocked(s: *LoggerState, incoming_bytes: usize) !void {
     try rotateLocked(s);
 }
 
+/// Formats one record as a line. A record that does not fit into `line_buf` keeps its start, so that the
+/// next one still begins on a line of its own.
+fn formatRecord(
+    line_buf: []u8,
+    timestamp: []const u8,
+    level_label: []const u8,
+    scope_name: []const u8,
+    message: []const u8,
+    extra_data: ?[]const u8,
+) []const u8 {
+    const truncated_end = " [truncated]\n";
+    var writer = std.Io.Writer.fixed(line_buf[0 .. line_buf.len - truncated_end.len]);
+    writeFields(&writer, timestamp, level_label, scope_name, message, extra_data) catch |err| switch (err) {
+        error.WriteFailed => {
+            const kept = writer.buffered().len;
+            @memcpy(line_buf[kept..][0..truncated_end.len], truncated_end);
+            return line_buf[0 .. kept + truncated_end.len];
+        },
+    };
+    return writer.buffered();
+}
+
+fn writeFields(
+    writer: *std.Io.Writer,
+    timestamp: []const u8,
+    level_label: []const u8,
+    scope_name: []const u8,
+    message: []const u8,
+    extra_data: ?[]const u8,
+) std.Io.Writer.Error!void {
+    try writer.print("{s} level={s} scope={s} msg=\"", .{ timestamp, level_label, scope_name });
+    try writeEscapedMessage(writer, message);
+    try writer.writeByte('"');
+    if (extra_data) |extra| {
+        try writer.writeByte(' ');
+        try writer.writeAll(extra);
+    }
+    try writer.writeByte('\n');
+}
+
 fn writeRecordLocked(
     s: *LoggerState,
     comptime level: std.log.Level,
@@ -200,30 +240,7 @@ fn writeRecordLocked(
     const timestamp = try timestampToLocalIso8601(clock.nowSeconds(s.io orelse return error.LoggerNotInitialized), &timestamp_buf);
 
     var line_buf: [8192]u8 = undefined;
-    const line = blk: {
-        var writer = std.Io.Writer.fixed(&line_buf);
-        writer.print("{s} level={s} scope={s} msg=\"", .{ timestamp, logLevelLabel(level), scope_name }) catch |err| switch (err) {
-            error.WriteFailed => break :blk "1970-01-01T00:00:00Z level=ERROR scope=logging msg=\"failed to format log line\"\n",
-        };
-        writeEscapedMessage(&writer, message) catch |err| switch (err) {
-            error.WriteFailed => {},
-        };
-        writer.writeByte('"') catch |err| switch (err) {
-            error.WriteFailed => {},
-        };
-        if (extra_data) |extra| {
-            writer.writeByte(' ') catch |err| switch (err) {
-                error.WriteFailed => {},
-            };
-            writer.writeAll(extra) catch |err| switch (err) {
-                error.WriteFailed => {},
-            };
-        }
-        writer.writeByte('\n') catch |err| switch (err) {
-            error.WriteFailed => {},
-        };
-        break :blk writer.buffered();
-    };
+    const line = formatRecord(&line_buf, timestamp, logLevelLabel(level), scope_name, message, extra_data);
 
     try ensureCapacityLocked(s, line.len);
     const log_file = s.file orelse return error.LoggerNotInitialized;
@@ -567,4 +584,33 @@ test "startup, shutdown, and explicit events are emitted with info level" {
     }
     try std.testing.expect(std.mem.containsAtLeast(u8, contents, 1, "event=view_enter_full from=Grid to=Full"));
     try std.testing.expectEqual(@as(usize, 3), event_lines);
+}
+
+test "a record that does not fit the line buffer is marked as truncated and ends its line" {
+    const allocator = std.testing.allocator;
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    const tmp_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(tmp_path);
+
+    try init(allocator, std.testing.io, .{
+        .directory_override = tmp_path,
+        .min_level = .debug,
+    });
+    defer deinit();
+
+    const long_message: [9000]u8 = @splat('x');
+    try writeEvent("logging_test", &long_message, "long", null);
+    try writeEvent("logging_test", "next record", "short", null);
+
+    const contents = try readActiveLogAlloc(allocator, std.testing.io, tmp_path);
+    defer allocator.free(contents);
+
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, contents, "\n"), '\n');
+    const truncated = lines.next() orelse return error.TestUnexpectedResult;
+    const next = lines.next() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(null, lines.next());
+    try std.testing.expect(std.mem.endsWith(u8, truncated, "xxx [truncated]"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, next, 1, "msg=\"next record\" event=short"));
 }

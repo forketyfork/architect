@@ -1,6 +1,5 @@
 // The bindings below mirror CoreFoundation, Carbon and Objective-C runtime names, and the extern
 // ones are linker symbols, so they keep Apple's spelling.
-// zwanzig-disable: identifier-style
 const builtin = @import("builtin");
 
 const is_macos = builtin.target.os.tag == .macos;
@@ -35,6 +34,7 @@ const c = if (is_macos) struct {
     const CFString = opaque {};
     pub const CFStringRef = *CFString;
     pub const CFStringEncoding = u32;
+    // zwanzig-disable-next-line: identifier-style
     pub const kCFStringEncodingUTF8: CFStringEncoding = 0x0800_0100;
     pub extern fn CFStringCreateWithCString(alloc: CFAllocatorRef, c_str: [*:0]const u8, encoding: CFStringEncoding) callconv(.c) ?CFStringRef;
 
@@ -44,6 +44,7 @@ const c = if (is_macos) struct {
     pub extern fn CFDictionaryGetValue(the_dict: CFDictionaryRef, key: CFTypeRef) callconv(.c) CFTypeRef;
 
     pub const CFNumberType = CFIndex;
+    // zwanzig-disable-next-line: identifier-style
     pub const kCFNumberSInt64Type: CFNumberType = 4;
     pub extern fn CFNumberGetTypeID() callconv(.c) CFTypeID;
     pub extern fn CFNumberGetValue(number: CFTypeRef, the_type: CFNumberType, value_ptr: ?*anyopaque) callconv(.c) Boolean;
@@ -70,8 +71,10 @@ const c = if (is_macos) struct {
     // take its address and reinterpret it as the specific non-variadic
     // signature each call actually needs, the standard pattern for calling
     // objc_msgSend from non-Objective-C code.
+    // zwanzig-disable-next-line: identifier-style
     const objc_class = opaque {};
     pub const Class = *objc_class;
+    // zwanzig-disable-next-line: identifier-style
     const objc_selector = opaque {};
     pub const SEL = *objc_selector;
     pub extern fn objc_getClass(name: [*:0]const u8) callconv(.c) ?Class;
