@@ -81,8 +81,6 @@ const AppKit = if (is_macos) struct {
     pub extern fn sel_registerName(name: [*:0]const u8) callconv(.c) ?*anyopaque;
     pub extern fn objc_msgSend() callconv(.c) void;
 
-    // The extern declaration names the linker symbol, so it keeps Apple's spelling.
-    // zwanzig-disable-next-line: identifier-style
     pub extern const NSWindowDidMoveNotification: ?*anyopaque;
 
     pub extern fn CGMainDisplayID() callconv(.c) u32;
